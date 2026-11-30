@@ -196,8 +196,8 @@ export default function ColorChartTab({ onBack }: ColorChartTabProps) {
               Seasonal combinations
             </h2>
             <p className="text-[11px] text-muted-foreground mt-0.5 leading-snug">
-              Suggested named HEX groupings by season — tap a swatch to preview
-              it in the chart.
+              Suggested named HEX groupings by season — tap a swatch to update
+              the preview above.
             </p>
           </div>
 
