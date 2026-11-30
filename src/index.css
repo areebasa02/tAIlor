@@ -448,6 +448,19 @@ html.high-contrast-ui nav {
   aspect-ratio: 1 / 1.05;
 }
 
+.closet-color-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.375rem;
+}
+
+@media (min-width: 420px) {
+  .closet-color-picker-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 0.5rem;
+  }
+}
+
 .scrollbar-none::-webkit-scrollbar {
   display: none;
 }
