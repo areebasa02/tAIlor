@@ -8,9 +8,11 @@ import { fileURLToPath } from "node:url"
 import {
   addUserMemory,
   deleteProfileTryOnPhoto,
+  deleteTryOnHistoryEntry,
   deleteUserMemory,
   getDbStats,
   getProfileTryOnPhoto,
+  getTryOnHistoryImage,
   getUserMemoriesPayload,
   listTryOnHistory,
   recordTryOnHistory,
@@ -485,12 +487,14 @@ function pumpTryOnQueue() {
         job.status = "completed"
         job.result = result
         job.finishedAt = Date.now()
-        if (job.payload?.userId && result?.imageUrl) {
+        if (job.payload?.userId && result?.imageUrl && !result?.diagnostics?.cached) {
           recordTryOnHistory({
             userId: job.payload.userId,
             outfitLabel: job.payload.outfitLabel || "Studio Try-On",
             subjectMode: job.payload.subjectMode || "mannequin",
             imageDataUrl: result.imageUrl,
+            items: Array.isArray(job.payload.garments) ? job.payload.garments : [],
+            qualityMode: result?.diagnostics?.qualityMode || job.payload.qualityMode || "quality",
           })
         }
         job.resolveWaiters?.(result)
@@ -526,6 +530,9 @@ function enqueueTryOnJob(payload, clientIp) {
     resolveWaiters = resolve
     rejectWaiters = reject
   })
+  // Prevent Node v24 UnhandledPromiseRejection crashes when jobs are polled via
+  // /api/try-on/jobs/:id rather than awaited through legacy /api/try-on.
+  donePromise.catch(() => {})
   const job = {
     id: jobId,
     status: "queued",
@@ -2504,10 +2511,41 @@ const server = createServer(async (request, response) => {
       }
     }
 
+    const profileHistoryImageMatch = url.pathname.match(
+      /^\/api\/profile\/([^/]+)\/tryon-history\/([^/]+)\/image$/,
+    )
+    if (profileHistoryImageMatch && request.method === "GET") {
+      const userId = decodeURIComponent(profileHistoryImageMatch[1])
+      const entryId = decodeURIComponent(profileHistoryImageMatch[2])
+      const img = getTryOnHistoryImage(userId, entryId)
+      if (!img) {
+        sendJson(response, 404, { error: "Try-On history image not found." })
+        return
+      }
+      response.writeHead(200, {
+        "Content-Type": img.mimeType,
+        "Cache-Control": "private, max-age=86400",
+      })
+      createReadStream(img.filePath).pipe(response)
+      return
+    }
+
+    const profileHistoryItemMatch = url.pathname.match(
+      /^\/api\/profile\/([^/]+)\/tryon-history\/([^/]+)$/,
+    )
+    if (profileHistoryItemMatch && request.method === "DELETE") {
+      const userId = decodeURIComponent(profileHistoryItemMatch[1])
+      const entryId = decodeURIComponent(profileHistoryItemMatch[2])
+      const deleted = deleteTryOnHistoryEntry(userId, entryId)
+      sendJson(response, deleted.deleted ? 200 : 404, deleted)
+      return
+    }
+
     const profileHistoryMatch = url.pathname.match(/^\/api\/profile\/([^/]+)\/tryon-history$/)
     if (profileHistoryMatch && request.method === "GET") {
       const userId = decodeURIComponent(profileHistoryMatch[1])
-      const items = listTryOnHistory(userId, 12)
+      const requestedLimit = Number(url.searchParams.get("limit") || 36)
+      const items = listTryOnHistory(userId, requestedLimit)
       sendJson(response, 200, { items })
       return
     }
@@ -2746,8 +2784,24 @@ const server = createServer(async (request, response) => {
     sendJson(response, 405, { error: "Method not allowed." })
   } catch (error) {
     const message = error instanceof Error ? error.message : "Unexpected server error."
-    sendJson(response, 500, { error: message })
+    if (!response.headersSent && !response.writableEnded) {
+      sendJson(response, 500, { error: message })
+    } else if (!response.writableEnded) {
+      response.end()
+    }
   }
+})
+
+process.on("unhandledRejection", (reason) => {
+  console.error("[server] Unhandled promise rejection (kept server alive):", reason)
+})
+
+process.on("uncaughtException", (err) => {
+  if (err && typeof err === "object" && err.code === "EADDRINUSE") {
+    console.error(`[server] Fatal port bind error (${err.code}):`, err.message)
+    process.exit(1)
+  }
+  console.error("[server] Uncaught exception (kept server alive):", err)
 })
 
 server.listen(port, bindHost, () => {

@@ -20,6 +20,17 @@ AI_SOFTWARE_TAG = (
 )
 AI_DISCLOSURE_BADGE = "AI-Generated Preview · Non-Commercial Academic Use"
 
+# Benign footwear/apparel construction phrases stripped before safety matching so
+# standard fashion terms (e.g., "elastic gore" on Chelsea/slip-on shoes, "Gore-Tex",
+# "kid suede", "reflective strip") never false-positive as unsafe terms.
+_BENIGN_APPAREL_PHRASES = re.compile(
+    r"\b("
+    r"elastic\s+gore|side[-\s]+gore|gore[-\s]*tex|gored\s+skirt|"
+    r"kid\s+(?:suede|leather|skin)|"
+    r"(?:reflective|velcro|hook[-\s]+and[-\s]+loop|trim|contrast|accent|button)\s+strip"
+    r")\b",
+    re.IGNORECASE,
+)
 # Strict lexical blocklist covering NSFW/explicit/intimate, minor exploitation, gore/violence,
 # surveillance/biometric abuse, and non-consensual nudity terms.
 _BLOCKED_PATTERN = re.compile(
@@ -47,8 +58,8 @@ def validate_tryon_content_safety(
 ) -> None:
     """Validate garment descriptions, labels, and biometric/portrait consent prior to GPU synthesis."""
     for raw in texts:
-        text = (raw or "").strip()
-        if not text:
+        text = _BENIGN_APPAREL_PHRASES.sub(" ", (raw or "").strip())
+        if not text.strip():
             continue
         match = _BLOCKED_PATTERN.search(text)
         if match:

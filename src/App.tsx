@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react"
+import { Component, type ErrorInfo, type ReactNode, useEffect, useRef, useState } from "react"
 import {
   AlertTriangle,
   Bell,
@@ -140,6 +140,51 @@ const SCALE_OPTIONS: { id: FontScale; label: string; pct: string }[] = [
   { id: "lg", label: "L", pct: "125%" },
   { id: "xl", label: "XL", pct: "137.5%" },
 ]
+
+class TabErrorBoundary extends Component<
+  { resetKey: string; children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  state = { hasError: false, message: "" }
+
+  static getDerivedStateFromError(error: unknown) {
+    return {
+      hasError: true,
+      message: error instanceof Error ? error.message : "Unexpected UI error.",
+    }
+  }
+
+  componentDidCatch(error: unknown, info: ErrorInfo) {
+    console.error("[tAIlor] Tab render error:", error, info)
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: "" })
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-3xl p-5 my-4 border-2 border-border bg-card space-y-3 text-center max-w-md mx-auto shadow-lg">
+          <p className="text-sm font-black text-foreground">Something hiccupped in this view</p>
+          <p className="text-xs text-muted-foreground leading-relaxed">
+            {this.state.message || "Tap below to reload this screen without losing your closet."}
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: "" })}
+            className="min-h-[42px] px-4 py-2 rounded-2xl text-xs font-black bg-pink text-white cursor-pointer"
+          >
+            Reload View
+          </button>
+        </div>
+      )
+    }
+    return this.props.children
+  }
+}
 
 function MainApp() {
   const {
@@ -463,11 +508,11 @@ function MainApp() {
                 }}
               >
                 {user.initials}
-                <span
-                  aria-hidden="true"
-                  className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[#FFCB44] border-2 border-background"
-                />
               </button>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-0.5 -right-0.5 z-10 w-2.5 h-2.5 rounded-full bg-[#FFCB44] border-2 border-background"
+              />
 
               {userMenuOpen && (
                 <div
@@ -874,15 +919,17 @@ function MainApp() {
           tabIndex={-1}
           className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 focus:outline-none"
         >
-          <div key={tab} className="tab-fade-enter">
-            {tab === "home" && <HomeTab />}
-            {tab === "wardrobe" && <WardrobeTab />}
-            {tab === "generator" && <GeneratorTab />}
-            {tab === "calendar" && <CalendarTab />}
-            {tab === "laundry" && <LaundryTab />}
-            {tab === "tryon" && <TryOnTab />}
-            {tab === "profile" && <ProfileTab onBack={() => handleSelectTab("home")} />}
-          </div>
+          <TabErrorBoundary resetKey={tab}>
+            <div key={tab} className="tab-fade-enter">
+              {tab === "home" && <HomeTab />}
+              {tab === "wardrobe" && <WardrobeTab />}
+              {tab === "generator" && <GeneratorTab />}
+              {tab === "calendar" && <CalendarTab />}
+              {tab === "laundry" && <LaundryTab />}
+              {tab === "tryon" && <TryOnTab />}
+              {tab === "profile" && <ProfileTab onBack={() => handleSelectTab("home")} />}
+            </div>
+          </TabErrorBoundary>
         </main>
 
         {/* Slim Editorial Lumina Bottom Navigation Bar with Glossy Pink-to-Gold Ask AI */}
