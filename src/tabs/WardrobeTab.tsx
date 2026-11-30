@@ -86,6 +86,7 @@ export default function WardrobeTab() {
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [sensoryOnly, setSensoryOnly] = useState(false)
   const [colorFilterIds, setColorFilterIds] = useState<string[]>([])
+  const [colorPickerOpen, setColorPickerOpen] = useState(false)
   const [sortMode, setSortMode] = useState<SortMode>("newest")
   const [addStep, setAddStep] = useState<AddStep>("closed")
   const [selectedItem, setSelectedItem] = useState<WardrobeItem | null>(null)
@@ -1483,13 +1484,6 @@ export default function WardrobeTab() {
 
       {/* Search and Sort Toolbar */}
       <div className="space-y-1.5">
-        <ClosetColorPicker
-          selectedIds={colorFilterIds}
-          onChange={setColorFilterIds}
-          matchCount={filtered.length}
-          totalCount={wardrobe.length}
-        />
-
         <div className="relative w-full">
           <label htmlFor="wardrobe-search" className="sr-only">
             Search clothes by name or color
@@ -1519,6 +1513,35 @@ export default function WardrobeTab() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setColorPickerOpen((v) => !v)}
+            aria-pressed={colorPickerOpen || colorFilterIds.length > 0}
+            aria-expanded={colorPickerOpen}
+            aria-controls="closet-color-picker-panel"
+            aria-label="Filter by color"
+            title="Filter by color"
+            className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all border cursor-pointer ${
+              colorPickerOpen || colorFilterIds.length > 0
+                ? "bg-turquoise text-[#0D0F18] border-turquoise shadow-xs"
+                : "bg-card text-foreground border-turquoise/50 hover:border-turquoise"
+            }`}
+          >
+            <Palette
+              className={`w-3.5 h-3.5 ${
+                colorPickerOpen || colorFilterIds.length > 0
+                  ? ""
+                  : "text-turquoise"
+              }`}
+            />
+            <span>Color</span>
+            {colorFilterIds.length > 0 && (
+              <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-[#0D0F18]/15 text-[10px] font-black tabular-nums inline-flex items-center justify-center">
+                {colorFilterIds.length}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             onClick={() => setFavoritesOnly(!favoritesOnly)}
@@ -1563,6 +1586,14 @@ export default function WardrobeTab() {
             <option value="name">A–Z</option>
           </select>
         </div>
+
+        <ClosetColorPicker
+          open={colorPickerOpen}
+          selectedIds={colorFilterIds}
+          onChange={setColorFilterIds}
+          matchCount={filtered.length}
+          totalCount={wardrobe.length}
+        />
 
         {/* Slim Editorial Category Tabs */}
         <div
