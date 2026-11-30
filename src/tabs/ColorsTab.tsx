@@ -264,7 +264,8 @@ export default function ColorsTab() {
           Color Matcher
         </h1>
         <p className="text-xs mt-0.5 text-muted-foreground">
-          Check one color or compare two pieces together.
+          Check one color or compare two pieces together. For named blank
+          apparel HEX swatches, open the Color chart reference above.
         </p>
       </div>
 

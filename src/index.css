@@ -430,6 +430,32 @@ html.high-contrast-ui nav {
   scrollbar-width: none;
 }
 
+/* Closet apparel color chart — native CSS grid, no extra deps */
+.color-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+@media (min-width: 420px) {
+  .color-chart-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 0.625rem;
+  }
+}
+
+.color-chart-swatch {
+  aspect-ratio: 1 / 1.05;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+.scrollbar-none {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Respect OS/user reduced-motion preference (WCAG 2.3.3) */
 @media (prefers-reduced-motion: reduce) {
   *,

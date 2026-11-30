@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import {
+  ChevronRight,
   Heart,
   Leaf,
   Palette,
@@ -24,6 +25,7 @@ import { AiHostNoticeBanner } from "../components/AiHostStatus"
 import { BackgroundEditorModal } from "../components/BackgroundEditorModal"
 import { BottomSheet } from "../components/BottomSheet"
 import { autoRemoveBackground } from "../lib/backgroundRemover"
+import ColorChartTab from "./ColorChartTab"
 import ColorsTab from "./ColorsTab"
 import { useApp } from "../context/AppContext"
 import {
@@ -71,7 +73,9 @@ export default function WardrobeTab() {
     setActiveTryOnOutfit,
     setRequestedTab,
   } = useApp()
-  const [section, setSection] = useState<"wardrobe" | "favorites" | "colors">("wardrobe")
+  const [section, setSection] = useState<
+    "wardrobe" | "favorites" | "colors" | "color-chart"
+  >("wardrobe")
   const [cat, setCat] = useState<Category | "All">("All")
   const [search, setSearch] = useState("")
   const [favoritesOnly, setFavoritesOnly] = useState(false)
@@ -546,88 +550,134 @@ export default function WardrobeTab() {
 
   return (
     <div className="pt-2 pb-4 space-y-3">
-      {/* Wardrobe Header */}
-      <div className="flex items-end justify-between gap-2 px-0.5">
-        <div className="min-w-0">
-          <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-            {wardrobe.length} pieces · {favoriteOutfits.length} saved look
-            {favoriteOutfits.length === 1 ? "" : "s"}
-          </p>
-          <h1 className="font-editorial text-[26px] font-bold text-foreground leading-tight mt-0.5">
-            {user.name.split(" ")[0]}&apos;s Closet
-          </h1>
-        </div>
+      {section !== "color-chart" && (
+        /* Wardrobe Header */
+        <div className="flex items-end justify-between gap-2 px-0.5">
+          <div className="min-w-0">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
+              {wardrobe.length} pieces · {favoriteOutfits.length} saved look
+              {favoriteOutfits.length === 1 ? "" : "s"}
+            </p>
+            <h1 className="font-editorial text-[26px] font-bold text-foreground leading-tight mt-0.5">
+              {user.name.split(" ")[0]}&apos;s Closet
+            </h1>
+          </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setSection("wardrobe")
-            setAddStep("photo")
-            setUploadState("empty")
-            setScanError("")
-            setScanNote("")
-            setPendingImageData(undefined)
-            resetCorrectionFlow()
-          }}
-          aria-label="Add wardrobe item"
-          className="btn-shine btn-lumina-primary min-h-[38px] px-3.5 rounded-full flex items-center justify-center font-bold text-xs gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-95 hover:brightness-105 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" strokeWidth={2.4} />
-          <span>Add Piece</span>
-        </button>
-      </div>
-
-      {/* Slim Sticky 3-Button Closet Section Bar */}
-      <div className="sticky top-0 z-20 -mx-1 px-1 py-1.5 backdrop-blur-md bg-background/85">
-        <div
-          role="tablist"
-          aria-label="Closet sections"
-          className="grid grid-cols-3 gap-1 p-1 rounded-2xl border border-border bg-muted/80"
-        >
           <button
             type="button"
-            role="tab"
-            aria-selected={section === "wardrobe"}
-            onClick={() => setSection("wardrobe")}
-            className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
-              section === "wardrobe"
-                ? "bg-card text-foreground shadow-sm border border-border"
-                : "text-muted-foreground border border-transparent hover:text-foreground"
-            }`}
+            onClick={() => {
+              setSection("wardrobe")
+              setAddStep("photo")
+              setUploadState("empty")
+              setScanError("")
+              setScanNote("")
+              setPendingImageData(undefined)
+              resetCorrectionFlow()
+            }}
+            aria-label="Add wardrobe item"
+            className="btn-shine btn-lumina-primary min-h-[38px] px-3.5 rounded-full flex items-center justify-center font-bold text-xs gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-95 hover:brightness-105 cursor-pointer"
           >
-            <Shirt className="w-3.5 h-3.5 text-pink shrink-0" />
-            <span>Pieces ({wardrobe.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === "favorites"}
-            onClick={() => setSection("favorites")}
-            className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
-              section === "favorites"
-                ? "bg-card text-foreground shadow-sm border border-border"
-                : "text-muted-foreground border border-transparent hover:text-foreground"
-            }`}
-          >
-            <Heart className="w-3.5 h-3.5 text-pink shrink-0" />
-            <span>Looks ({favoriteOutfits.length})</span>
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={section === "colors"}
-            onClick={() => setSection("colors")}
-            className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
-              section === "colors"
-                ? "bg-card text-foreground shadow-sm border border-border"
-                : "text-muted-foreground border border-transparent hover:text-foreground"
-            }`}
-          >
-            <Palette className="w-3.5 h-3.5 text-turquoise shrink-0" />
-            <span>Colors</span>
+            <Plus className="w-3.5 h-3.5" strokeWidth={2.4} />
+            <span>Add Piece</span>
           </button>
         </div>
-      </div>
+      )}
+
+      {section !== "color-chart" && (
+        <>
+          {/* Slim Sticky 3-Button Closet Section Bar */}
+          <div className="sticky top-0 z-20 -mx-1 px-1 py-1.5 backdrop-blur-md bg-background/85">
+            <div
+              role="tablist"
+              aria-label="Closet sections"
+              className="grid grid-cols-3 gap-1 p-1 rounded-2xl border border-border bg-muted/80"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={section === "wardrobe"}
+                onClick={() => setSection("wardrobe")}
+                className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
+                  section === "wardrobe"
+                    ? "bg-card text-foreground shadow-sm border border-border"
+                    : "text-muted-foreground border border-transparent hover:text-foreground"
+                }`}
+              >
+                <Shirt className="w-3.5 h-3.5 text-pink shrink-0" />
+                <span>Pieces ({wardrobe.length})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={section === "favorites"}
+                onClick={() => setSection("favorites")}
+                className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
+                  section === "favorites"
+                    ? "bg-card text-foreground shadow-sm border border-border"
+                    : "text-muted-foreground border border-transparent hover:text-foreground"
+                }`}
+              >
+                <Heart className="w-3.5 h-3.5 text-pink shrink-0" />
+                <span>Looks ({favoriteOutfits.length})</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={section === "colors"}
+                onClick={() => setSection("colors")}
+                className={`min-h-[36px] px-2 py-1.5 rounded-xl text-[11px] font-semibold transition-all cursor-pointer inline-flex items-center justify-center gap-1.5 truncate ${
+                  section === "colors"
+                    ? "bg-card text-foreground shadow-sm border border-border"
+                    : "text-muted-foreground border border-transparent hover:text-foreground"
+                }`}
+              >
+                <Palette className="w-3.5 h-3.5 text-turquoise shrink-0" />
+                <span>Colors</span>
+              </button>
+            </div>
+          </div>
+
+          {(section === "wardrobe" || section === "colors") && (
+            <button
+              type="button"
+              onClick={() => setSection("color-chart")}
+              className="w-full rounded-2xl border border-border bg-card/90 p-3 text-left shadow-sm hover:border-turquoise/50 transition-all active:scale-[0.99] cursor-pointer group"
+              aria-label="Open Color chart reference"
+            >
+              <div className="flex items-center gap-3">
+                <span
+                  aria-hidden="true"
+                  className="w-10 h-10 rounded-xl shrink-0 border border-border overflow-hidden grid grid-cols-2 grid-rows-2"
+                >
+                  <span style={{ background: "#1B2A4A" }} />
+                  <span style={{ background: "#C4704B" }} />
+                  <span style={{ background: "#9CAF88" }} />
+                  <span style={{ background: "#F4C7C3" }} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[11px] font-semibold uppercase tracking-[0.08em] text-turquoise">
+                    Suggestion
+                  </span>
+                  <span className="block text-sm font-bold text-foreground leading-tight mt-0.5">
+                    Color chart reference
+                  </span>
+                  <span className="block text-[11px] text-muted-foreground mt-0.5 leading-snug">
+                    Browse named apparel blank swatches with HEX values.
+                  </span>
+                </span>
+                <ChevronRight
+                  className="w-4 h-4 text-muted-foreground group-hover:text-turquoise shrink-0"
+                  strokeWidth={2}
+                />
+              </div>
+            </button>
+          )}
+        </>
+      )}
+
+      {section === "color-chart" && (
+        <ColorChartTab onBack={() => setSection("wardrobe")} />
+      )}
 
       {section === "colors" && <ColorsTab />}
 
