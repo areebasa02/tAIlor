@@ -25,9 +25,14 @@ import { AiHostNoticeBanner } from "../components/AiHostStatus"
 import { BackgroundEditorModal } from "../components/BackgroundEditorModal"
 import { BottomSheet } from "../components/BottomSheet"
 import { autoRemoveBackground } from "../lib/backgroundRemover"
+import ClosetColorPicker from "../components/ClosetColorPicker"
 import ColorChartTab from "./ColorChartTab"
 import ColorsTab from "./ColorsTab"
 import { useApp } from "../context/AppContext"
+import {
+  itemMatchesAnySwatch,
+  resolveSwatchesByIds,
+} from "../lib/closetColorMatch"
 import {
   CATEGORY_EMOJIS,
   CATEGORY_LABELS,
@@ -80,6 +85,7 @@ export default function WardrobeTab() {
   const [search, setSearch] = useState("")
   const [favoritesOnly, setFavoritesOnly] = useState(false)
   const [sensoryOnly, setSensoryOnly] = useState(false)
+  const [colorFilterIds, setColorFilterIds] = useState<string[]>([])
   const [sortMode, setSortMode] = useState<SortMode>("newest")
   const [addStep, setAddStep] = useState<AddStep>("closed")
   const [selectedItem, setSelectedItem] = useState<WardrobeItem | null>(null)
@@ -183,6 +189,8 @@ export default function WardrobeTab() {
     useState<"Low" | "Medium" | "High">("Medium")
   const [manualCost, setManualCost] = useState("")
 
+  const colorFilterSwatches = resolveSwatchesByIds(colorFilterIds)
+
   const filtered = wardrobe
     .filter((item) => {
       const matchCat = cat === "All" || item.category === cat
@@ -194,7 +202,8 @@ export default function WardrobeTab() {
       const matchFav = !favoritesOnly || item.favorite
       const matchSensory =
         !sensoryOnly || getSensoryInfo(item.name, item.material).isSoft
-      return matchCat && matchSearch && matchFav && matchSensory
+      const matchColor = itemMatchesAnySwatch(item, colorFilterSwatches)
+      return matchCat && matchSearch && matchFav && matchSensory && matchColor
     })
     .sort((a, b) => {
       if (sortMode === "most_worn") return b.worn - a.worn
@@ -1474,6 +1483,13 @@ export default function WardrobeTab() {
 
       {/* Search and Sort Toolbar */}
       <div className="space-y-1.5">
+        <ClosetColorPicker
+          selectedIds={colorFilterIds}
+          onChange={setColorFilterIds}
+          matchCount={filtered.length}
+          totalCount={wardrobe.length}
+        />
+
         <div className="relative w-full">
           <label htmlFor="wardrobe-search" className="sr-only">
             Search clothes by name or color
@@ -1695,22 +1711,37 @@ export default function WardrobeTab() {
       </div>
 
       {filtered.length === 0 && (
-        <div className="text-center py-10 rounded-2xl border border-dashed border-border p-6 bg-card/50">
+        <div className="text-center py-10 rounded-2xl border border-dashed border-border p-6 bg-card/50 space-y-2">
           <Shirt className="w-8 h-8 text-muted-foreground mx-auto" strokeWidth={1.6} />
           <p className="font-editorial text-base font-bold text-foreground mt-2">
-            No matching pieces
+            {colorFilterIds.length > 0
+              ? "No pieces match these colors"
+              : "No matching pieces"}
           </p>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Try clearing filters or add a new item to your closet.
+          <p className="text-xs text-muted-foreground mt-0.5 max-w-xs mx-auto leading-relaxed">
+            {colorFilterIds.length > 0
+              ? "Matching uses piece HEX when available, otherwise color name / garment label. Try another swatch or clear the color filter."
+              : "Try clearing filters or add a new item to your closet."}
           </p>
-          <button
-            type="button"
-            onClick={() => setAddStep("photo")}
-            className="btn-shine btn-lumina-primary mt-3 min-h-[38px] px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>Add Item</span>
-          </button>
+          <div className="flex flex-wrap justify-center gap-2 pt-1">
+            {colorFilterIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setColorFilterIds([])}
+                className="min-h-[38px] px-4 py-2 rounded-full text-xs font-bold border border-border bg-card text-foreground hover:border-turquoise/50 cursor-pointer"
+              >
+                Clear color filter
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setAddStep("photo")}
+              className="btn-shine btn-lumina-primary min-h-[38px] px-4 py-2 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Item</span>
+            </button>
+          </div>
         </div>
       )}
         </>
