@@ -109,3 +109,180 @@ export function swatchTextTone(hex: string): "light" | "dark" {
   const luma = (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255
   return luma > 0.62 ? "dark" : "light"
 }
+
+/** Seasonal outfit-palette suggestions built from chart swatch ids. */
+export type ApparelSeason =
+  | "Winter"
+  | "Summer"
+  | "Spring"
+  | "Autumn"
+  | "Year-round"
+
+export interface ApparelSeasonCombo {
+  id: string
+  season: ApparelSeason
+  name: string
+  note: string
+  swatchIds: string[]
+}
+
+export const APPAREL_SEASONS: ApparelSeason[] = [
+  "Winter",
+  "Summer",
+  "Spring",
+  "Autumn",
+  "Year-round",
+]
+
+export const APPAREL_SEASON_COMBOS: ApparelSeasonCombo[] = [
+  // Winter — cool depth, high contrast
+  {
+    id: "winter-navy-ivory",
+    season: "Winter",
+    name: "Navy & Ivory",
+    note: "Crisp winter base — tailored coats over cream knits.",
+    swatchIds: ["true-navy", "ivory", "charcoal"],
+  },
+  {
+    id: "winter-charcoal-crimson",
+    season: "Winter",
+    name: "Charcoal & Crimson",
+    note: "Deep neutrals with a sharp holiday accent.",
+    swatchIds: ["charcoal", "crimson", "ash"],
+  },
+  {
+    id: "winter-black-berry",
+    season: "Winter",
+    name: "Black, Berry & Bone",
+    note: "Evening contrast with a soft bone break.",
+    swatchIds: ["black", "berry", "bone"],
+  },
+  {
+    id: "winter-forest-wine",
+    season: "Winter",
+    name: "Forest & Wine",
+    note: "Cool evergreen layered with jewel wine.",
+    swatchIds: ["forest", "wine", "granite"],
+  },
+
+  // Summer — light, airy, coastal
+  {
+    id: "summer-chambray-white",
+    season: "Summer",
+    name: "Chambray & White",
+    note: "Easy weekend denim blues against bright white.",
+    swatchIds: ["chambray", "white", "light-blue"],
+  },
+  {
+    id: "summer-seafoam-blush",
+    season: "Summer",
+    name: "Seafoam & Blush",
+    note: "Soft coastal pastels for warm days.",
+    swatchIds: ["seafoam", "blush", "ivory"],
+  },
+  {
+    id: "summer-lagoon-bone",
+    season: "Summer",
+    name: "Lagoon & Bone",
+    note: "Teal-tinged blue with sun-washed bone.",
+    swatchIds: ["lagoon", "bone", "chalky-mint"],
+  },
+  {
+    id: "summer-banana-white",
+    season: "Summer",
+    name: "Banana, White & Denim",
+    note: "Playful sunny accent grounded by denim.",
+    swatchIds: ["banana", "white", "denim"],
+  },
+
+  // Spring — fresh, clear, floral
+  {
+    id: "spring-mint-butter",
+    season: "Spring",
+    name: "Chalky Mint & Butter",
+    note: "Fresh green lifted by soft yellow light.",
+    swatchIds: ["chalky-mint", "butter", "white"],
+  },
+  {
+    id: "spring-lilac-ivory",
+    season: "Spring",
+    name: "Lilac & Ivory",
+    note: "Soft floral violet on an ivory base.",
+    swatchIds: ["lilac", "ivory", "sage"],
+  },
+  {
+    id: "spring-watermelon-bone",
+    season: "Spring",
+    name: "Watermelon & Bone",
+    note: "Clear coral-pink for early warmer days.",
+    swatchIds: ["watermelon", "bone", "light-blue"],
+  },
+  {
+    id: "spring-orchid-seafoam",
+    season: "Spring",
+    name: "Orchid & Seafoam",
+    note: "Blooming orchid against cool seafoam.",
+    swatchIds: ["orchid", "seafoam", "ash"],
+  },
+
+  // Autumn — warm earth, harvest
+  {
+    id: "autumn-terracotta-cognac",
+    season: "Autumn",
+    name: "Terracotta & Cognac",
+    note: "Classic fall leather-and-knit warmth.",
+    swatchIds: ["terracotta", "cognac", "bone"],
+  },
+  {
+    id: "autumn-olive-mustard",
+    season: "Autumn",
+    name: "Olive & Mustard",
+    note: "Muted field green with harvest gold.",
+    swatchIds: ["olive", "mustard", "espresso"],
+  },
+  {
+    id: "autumn-wine-gold",
+    season: "Autumn",
+    name: "Wine, Gold & Pepper",
+    note: "Rich wine with soft gold for cooler evenings.",
+    swatchIds: ["wine", "gold", "pepper"],
+  },
+  {
+    id: "autumn-cumin-yam",
+    season: "Autumn",
+    name: "Cumin, Yam & Khaki",
+    note: "Spiced earth tones for transitional layers.",
+    swatchIds: ["cumin", "yam", "khaki"],
+  },
+
+  // Year-round — dependable closet anchors
+  {
+    id: "year-navy-white",
+    season: "Year-round",
+    name: "True Navy & White",
+    note: "The evergreen closet pairing — works every month.",
+    swatchIds: ["true-navy", "white", "grey"],
+  },
+  {
+    id: "year-charcoal-ivory",
+    season: "Year-round",
+    name: "Charcoal & Ivory",
+    note: "Soft contrast neutrals for any climate.",
+    swatchIds: ["charcoal", "ivory", "denim"],
+  },
+  {
+    id: "year-black-bone",
+    season: "Year-round",
+    name: "Black, Bone & Blue Jean",
+    note: "Universal anchors with a denim bridge.",
+    swatchIds: ["black", "bone", "blue-jean"],
+  },
+]
+
+export function resolveComboSwatches(
+  combo: ApparelSeasonCombo,
+): ApparelColorSwatch[] {
+  return combo.swatchIds
+    .map((id) => APPAREL_COLOR_CHART.find((c) => c.id === id))
+    .filter((c): c is ApparelColorSwatch => Boolean(c))
+}
