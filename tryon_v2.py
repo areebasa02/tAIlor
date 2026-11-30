@@ -18,8 +18,11 @@ Architecture (Windows 11 + RTX 5090 Laptop 24 GB VRAM, co-resident with 4-bit Qw
 from __future__ import annotations
 
 import base64
+from collections import OrderedDict
 import gc
+import hashlib
 import io
+import json
 import math
 import os
 import random
@@ -31,13 +34,21 @@ from typing import Any, Callable, Mapping, Sequence
 import cv2
 import numpy as np
 import torch
+import torch.nn as nn
 from PIL import Image, ImageOps
 
 from fastfit_vton import AI_DISCLOSURE_BADGE
 
+if torch.cuda.is_available():
+    torch.backends.cuda.matmul.allow_tf32 = True
+    torch.backends.cudnn.allow_tf32 = True
+
 ROOT_DIR = Path(__file__).resolve().parent
 STUDIO_POSES_DIR = ROOT_DIR / "public" / "studio_poses"
 MANNEQUINS_DIR = ROOT_DIR / "public" / "mannequins"
+TRYON_CACHE_DIR = ROOT_DIR / "data" / "tryon_cache"
+CUTOUT_CACHE_DIR = TRYON_CACHE_DIR / "cutouts"
+RESULT_CACHE_DIR = TRYON_CACHE_DIR / "results"
 
 TRYON_EDIT_MODEL = os.environ.get("TRYON_EDIT_MODEL", "FireRedTeam/FireRed-Image-Edit-1.1")
 TRYON_LIGHTNING_REPO = os.environ.get("TRYON_LIGHTNING_REPO", "FireRedTeam/FireRed-Image-Edit-1.1-ComfyUI")
@@ -47,12 +58,23 @@ TRYON_LIGHTNING_WEIGHT = os.environ.get(
 )
 TRYON_BIREFNET_MODEL = os.environ.get("TRYON_BIREFNET_MODEL", "ZhengPeng7/BiRefNet_lite")
 TRYON_STEPS = max(4, min(12, int(os.environ.get("TRYON_STEPS", "8"))))
+TRYON_FAST_STEPS = max(3, min(6, int(os.environ.get("TRYON_FAST_STEPS", "4"))))
 TRYON_TARGET_PIXELS = int(os.environ.get("TRYON_TARGET_PIXELS", str(768 * 1024)))
-TRYON_COLLAGE_SIZE = int(os.environ.get("TRYON_COLLAGE_SIZE", "896"))
+TRYON_FAST_TARGET_PIXELS = int(os.environ.get("TRYON_FAST_TARGET_PIXELS", str(512 * 672)))
+TRYON_COLLAGE_SIZE = int(os.environ.get("TRYON_COLLAGE_SIZE", "768"))
+TRYON_FAST_COLLAGE_SIZE = int(os.environ.get("TRYON_FAST_COLLAGE_SIZE", "512"))
+TRYON_RESULT_CACHE_ENABLED = os.environ.get("TRYON_RESULT_CACHE", "true").lower() in {"1", "true", "yes"}
+TRYON_CUTOUT_CACHE_ENABLED = os.environ.get("TRYON_CUTOUT_CACHE", "true").lower() in {"1", "true", "yes"}
 
 _firered_pipe: Any = None
 _birefnet_model: Any = None
 _load_lock = threading.Lock()
+_cache_lock = threading.Lock()
+_cutout_mem_cache: OrderedDict[str, Image.Image] = OrderedDict()
+_result_mem_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
+_MAX_CUTOUT_MEM_CACHE = 96
+_MAX_RESULT_MEM_CACHE = 32
+_CACHE_SCHEMA_VERSION = "v2-fused-nf4"
 
 # Map UI body-shape labels / preset IDs to static mannequin body slugs
 _MANNEQUIN_BODY_ALIASES: dict[str, str] = {
@@ -129,7 +151,7 @@ def is_tryon_loaded() -> bool:
 
 def get_tryon_model_summary() -> str:
     short = TRYON_EDIT_MODEL.split("/")[-1]
-    return f"{short} (Apache 2.0, NF4 + {TRYON_STEPS}-step Lightning) + BiRefNet_lite OOTD Collage"
+    return f"{short} (Fused Lightning NF4 GPU-Pinned) + Cached BiRefNet_lite"
 
 
 def render_openpose_from_keypoints(
@@ -233,13 +255,44 @@ def _load_birefnet(hf_token: str | None = None) -> Any:
     return _birefnet_model
 
 
+def _quantize_module_nf4(module: nn.Module, skip_prefix: str = "") -> None:
+    """In-place 4-bit NF4 quantization (without double-quant) after fusing Lightning LoRA in BF16."""
+    import bitsandbytes as bnb
+
+    for name, child in list(module.named_children()):
+        full = f"{skip_prefix}.{name}" if skip_prefix else name
+        if "transformer_blocks.0.img_mod" in full:
+            continue
+        if isinstance(child, nn.Linear):
+            new_linear = bnb.nn.Linear4bit(
+                child.in_features,
+                child.out_features,
+                bias=child.bias is not None,
+                compute_dtype=torch.bfloat16,
+                compress_statistics=False,
+                quant_type="nf4",
+            )
+            new_linear.weight = bnb.nn.Params4bit(
+                child.weight.data.to(torch.bfloat16),
+                requires_grad=False,
+                compress_statistics=False,
+                quant_type="nf4",
+            )
+            if child.bias is not None:
+                new_linear.bias = nn.Parameter(
+                    child.bias.data.to(torch.bfloat16), requires_grad=False
+                )
+            setattr(module, name, new_linear)
+        else:
+            _quantize_module_nf4(child, full)
+
+
 def _load_firered_pipeline(hf_token: str | None = None) -> Any:
     global _firered_pipe
     if _firered_pipe is not None:
         return _firered_pipe
 
     from diffusers import (
-        BitsAndBytesConfig as DiffusersBitsAndBytesConfig,
         FlowMatchEulerDiscreteScheduler,
         QwenImageEditPlusPipeline,
     )
@@ -247,29 +300,18 @@ def _load_firered_pipeline(hf_token: str | None = None) -> Any:
     from transformers import BitsAndBytesConfig as TFBitsAndBytesConfig
 
     t0 = time.perf_counter()
-    print(f"[TryOn-v2] Loading {TRYON_EDIT_MODEL} in 4-bit NF4...", flush=True)
-    quant_cfg = PipelineQuantizationConfig(
-        quant_mapping={
-            "transformer": DiffusersBitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
-                bnb_4bit_use_double_quant=True,
-                llm_int8_skip_modules=["transformer_blocks.0.img_mod"],
-            ),
-            "text_encoder": TFBitsAndBytesConfig(
-                load_in_4bit=True,
-                bnb_4bit_quant_type="nf4",
-                bnb_4bit_compute_dtype=torch.bfloat16,
-                bnb_4bit_use_double_quant=True,
-            ),
-        }
+    print(f"[TryOn-v2] Loading {TRYON_EDIT_MODEL} (Fused Lightning + GPU-Pinned NF4)...", flush=True)
+    te_quant = TFBitsAndBytesConfig(
+        load_in_4bit=True,
+        bnb_4bit_quant_type="nf4",
+        bnb_4bit_compute_dtype=torch.bfloat16,
+        bnb_4bit_use_double_quant=False,
     )
     hf_kwargs: dict[str, Any] = {"token": hf_token} if hf_token else {}
     pipe = QwenImageEditPlusPipeline.from_pretrained(
         TRYON_EDIT_MODEL,
-        quantization_config=quant_cfg,
-        torch_dtype=torch.bfloat16,
+        quantization_config=PipelineQuantizationConfig(quant_mapping={"text_encoder": te_quant}),
+        dtype=torch.bfloat16,
         **hf_kwargs,
     )
     pipe.scheduler = FlowMatchEulerDiscreteScheduler.from_config(
@@ -279,7 +321,7 @@ def _load_firered_pipeline(hf_token: str | None = None) -> Any:
         use_dynamic_shifting=True,
     )
     if TRYON_LIGHTNING_REPO and TRYON_LIGHTNING_WEIGHT:
-        print(f"[TryOn-v2] Loading Apache-2.0 Lightning LoRA ({TRYON_LIGHTNING_WEIGHT})...", flush=True)
+        print(f"[TryOn-v2] Loading & fusing Lightning LoRA ({TRYON_LIGHTNING_WEIGHT})...", flush=True)
         pipe.load_lora_weights(
             TRYON_LIGHTNING_REPO,
             weight_name=TRYON_LIGHTNING_WEIGHT,
@@ -287,9 +329,19 @@ def _load_firered_pipeline(hf_token: str | None = None) -> Any:
             **hf_kwargs,
         )
         pipe.set_adapters(["lightning"], adapter_weights=[1.0])
+        pipe.fuse_lora(lora_scale=1.0)
+        pipe.unload_lora_weights()
 
-    pipe.enable_model_cpu_offload()
-    pipe.vae.enable_tiling()
+    print("[TryOn-v2] Quantizing fused transformer to 4-bit NF4 & pinning in VRAM...", flush=True)
+    _quantize_module_nf4(pipe.transformer)
+    if torch.cuda.is_available():
+        pipe.transformer.to("cuda")
+        pipe.vae.to("cuda")
+        gc.collect()
+        torch.cuda.empty_cache()
+        alloc_gb = torch.cuda.memory_allocated() / (1024**3)
+        print(f"[TryOn-v2] Pinned in VRAM ({alloc_gb:.2f} GB allocated).", flush=True)
+
     _firered_pipe = pipe
     print(f"[TryOn-v2] Ready in {time.perf_counter() - t0:.1f}s ({get_tryon_model_summary()})", flush=True)
     return _firered_pipe
@@ -306,12 +358,41 @@ def warmup_tryon_pipelines(
         _load_firered_pipeline(hf_token=hf_token)
 
 
+def _hash_pil_image(img: Image.Image) -> str:
+    """Fast deterministic content hash for a PIL image (downsampled + dimensions)."""
+    thumb = img.convert("RGBA").resize((128, 128), Image.Resampling.BILINEAR)
+    h = hashlib.sha256()
+    h.update(f"{img.width}x{img.height}:{img.mode}".encode("ascii"))
+    h.update(thumb.tobytes())
+    return h.hexdigest()
+
+
 @torch.inference_mode()
 def _cutout_garment_birefnet(
     img: Image.Image,
     hf_token: str | None = None,
     bg_rgb: tuple[int, int, int] = (242, 242, 242),
 ) -> Image.Image:
+    cache_key: str | None = None
+    if TRYON_CUTOUT_CACHE_ENABLED:
+        cache_key = f"{_hash_pil_image(img)}_{bg_rgb[0]}_{bg_rgb[1]}_{bg_rgb[2]}"
+        with _cache_lock:
+            cached = _cutout_mem_cache.get(cache_key)
+            if cached is not None:
+                _cutout_mem_cache.move_to_end(cache_key)
+                return cached.copy()
+        disk_path = CUTOUT_CACHE_DIR / f"{cache_key}.png"
+        if disk_path.exists():
+            try:
+                loaded = Image.open(disk_path).convert("RGB")
+                with _cache_lock:
+                    _cutout_mem_cache[cache_key] = loaded.copy()
+                    if len(_cutout_mem_cache) > _MAX_CUTOUT_MEM_CACHE:
+                        _cutout_mem_cache.popitem(last=False)
+                return loaded
+            except Exception:  # noqa: BLE001
+                pass
+
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = _load_birefnet(hf_token=hf_token)
     model.to(device)
@@ -338,7 +419,20 @@ def _cutout_garment_birefnet(
         x0, x1 = max(0, int(xs.min()) - pad), min(comp.shape[1], int(xs.max()) + pad)
         y0, y1 = max(0, int(ys.min()) - pad), min(comp.shape[0], int(ys.max()) + pad)
         comp = comp[y0:y1, x0:x1]
-    return Image.fromarray(comp)
+    result = Image.fromarray(comp)
+
+    if cache_key is not None:
+        with _cache_lock:
+            _cutout_mem_cache[cache_key] = result.copy()
+            if len(_cutout_mem_cache) > _MAX_CUTOUT_MEM_CACHE:
+                _cutout_mem_cache.popitem(last=False)
+        try:
+            CUTOUT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            result.save(CUTOUT_CACHE_DIR / f"{cache_key}.png", format="PNG")
+        except Exception:  # noqa: BLE001
+            pass
+
+    return result
 
 
 def _normalize_slot(raw_type: str, desc: str) -> str:
@@ -375,7 +469,9 @@ def _normalize_slot(raw_type: str, desc: str) -> str:
         k in d for k in ("shoe", "boot", "sneaker", "loafer", "oxford", "mary jane", "heel", "sandal")
     ):
         return "shoes"
-    if any(k in t for k in ("accessor", "bag", "tote", "belt", "watch", "earring", "necklace", "bracelet")):
+    if any(k in t for k in ("accessor", "bag", "tote", "belt", "watch", "earring", "necklace", "bracelet", "choker")) or any(
+        k in d for k in ("choker", "necklace", "pendant", "earring", "bracelet", "cuff", "ring", "sunglass", "beanie", "scarf")
+    ):
         return "accessory"
     return "top"
 
@@ -530,6 +626,69 @@ def _build_roll_call_prompt(
     return anchor + ", ".join(clauses) + "." + layer_note + fit_note + closing
 
 
+def _compute_result_cache_key(
+    *,
+    person_img: Image.Image,
+    active_items: list[dict[str, Any]],
+    pose_used: str,
+    fit_style: str | None,
+    backdrop_preset: str | None,
+    quality_mode: str,
+    seed: int | None,
+) -> str:
+    payload = {
+        "v": _CACHE_SCHEMA_VERSION,
+        "person": _hash_pil_image(person_img),
+        "pose": pose_used,
+        "fit": (fit_style or "standard").strip().lower(),
+        "backdrop": (backdrop_preset or "cyclorama").strip().lower(),
+        "quality": quality_mode,
+        "seed": int(seed) if seed is not None else "default",
+        "items": [
+            {
+                "slot": it["slot"],
+                "desc": it["desc"],
+                "img": _hash_pil_image(it["image"]),
+            }
+            for it in active_items
+        ],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _lookup_result_cache(cache_key: str) -> Image.Image | None:
+    with _cache_lock:
+        entry = _result_mem_cache.get(cache_key)
+        if entry is not None:
+            _result_mem_cache.move_to_end(cache_key)
+            return entry["image"].copy()
+    disk_path = RESULT_CACHE_DIR / f"{cache_key}.jpg"
+    if disk_path.exists():
+        try:
+            loaded = Image.open(disk_path).convert("RGB")
+            with _cache_lock:
+                _result_mem_cache[cache_key] = {"image": loaded.copy()}
+                if len(_result_mem_cache) > _MAX_RESULT_MEM_CACHE:
+                    _result_mem_cache.popitem(last=False)
+            return loaded
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def _store_result_cache(cache_key: str, img: Image.Image) -> None:
+    with _cache_lock:
+        _result_mem_cache[cache_key] = {"image": img.copy()}
+        if len(_result_mem_cache) > _MAX_RESULT_MEM_CACHE:
+            _result_mem_cache.popitem(last=False)
+    try:
+        RESULT_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        img.convert("RGB").save(RESULT_CACHE_DIR / f"{cache_key}.jpg", format="JPEG", quality=94)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def generate_sdxl_tryon(
     *,
     openpose_img: Image.Image | None = None,
@@ -550,14 +709,19 @@ def generate_sdxl_tryon(
     face_img: Image.Image | None = None,
     user_photo_img: Image.Image | None = None,
     photo_mode: str | None = None,
+    quality_mode: str | None = None,
     seed: int | None = None,
     bypass_pose_cache: bool = False,
     hf_token: str | None = None,
     progress_cb: Callable[..., None] | None = None,
 ) -> dict[str, Any]:
-    """Drop-in replacement for the legacy 2-stage SDXL+FastFit generator using FireRed-Image-Edit-1.1."""
+    """Optimized local RTX 5090 Try-On generator using Fused Lightning FireRed-Image-Edit-1.1."""
     del openpose_img, depth_img, keypoints, body_sliders, subject_mode, hand_foot_preset
-    del camera_preset, material_id, include_my_face, face_img, bypass_pose_cache
+    del camera_preset, material_id, include_my_face, face_img
+
+    norm_quality = "fast" if (quality_mode or "").strip().lower() == "fast" else "quality"
+    target_pixels = TRYON_FAST_TARGET_PIXELS if norm_quality == "fast" else TRYON_TARGET_PIXELS
+    steps = TRYON_FAST_STEPS if norm_quality == "fast" else TRYON_STEPS
 
     def _emit(phase: str, label: str, percent: int, step: int = 0, total: int = 0) -> None:
         if progress_cb is not None:
@@ -576,7 +740,7 @@ def generate_sdxl_tryon(
         _emit("subject", "Preparing studio mannequin…", 10)
         base_person, pose_used, is_mannequin = _resolve_mannequin_template(body_preset, pose_label)
 
-    w, h = _align_size_32(*base_person.size, target_pixels=TRYON_TARGET_PIXELS)
+    w, h = _align_size_32(*base_person.size, target_pixels=target_pixels)
     person_aligned = base_person.resize((w, h), Image.Resampling.LANCZOS)
     stage1_ms = int((time.perf_counter() - t_stage1) * 1000)
 
@@ -614,11 +778,51 @@ def generate_sdxl_tryon(
     # Cap at 4 items for the 2x2 OOTD collage (prioritizing clothing + shoes over small accessories)
     active_items = resolved_items[:4]
 
+    # Check repeat-outfit result cache (skipped if user explicitly asked for a fresh variation)
+    result_cache_key: str | None = None
+    if TRYON_RESULT_CACHE_ENABLED:
+        result_cache_key = _compute_result_cache_key(
+            person_img=person_aligned,
+            active_items=active_items,
+            pose_used=pose_used,
+            fit_style=fit_style,
+            backdrop_preset=backdrop_preset,
+            quality_mode=norm_quality,
+            seed=seed,
+        )
+        if not bypass_pose_cache:
+            cached_img = _lookup_result_cache(result_cache_key)
+            if cached_img is not None:
+                _emit("finalizing", "Loaded instant cached preview!", 98)
+                return {
+                    "image": cached_img,
+                    "model": get_tryon_model_summary(),
+                    "runs": 1,
+                    "passes": 1,
+                    "stage1Cached": True,
+                    "cached": True,
+                    "qualityMode": norm_quality,
+                    "stage1Ms": stage1_ms,
+                    "stage2Ms": 0,
+                    "faceRefined": False,
+                    "photoMode": "direct_photo" if is_user_photo else f"studio_template:{pose_used}",
+                    "dwposePreview": _encode_preview_jpg(person_aligned),
+                    "depthPreview": _encode_preview_jpg(person_aligned),
+                    "maskPreview": _encode_preview_jpg(person_aligned),
+                    "aiDisclosure": "AI-Generated Preview · FireRed-1.1 (Cached)",
+                }
+
     _emit("collage", "Getting your clothes ready…", 20)
     with _load_lock:
         pipe = _load_firered_pipeline(hf_token=hf_token)
 
-    collage = _build_ootd_collage([it["image"] for it in active_items], hf_token=hf_token, canvas_size=TRYON_COLLAGE_SIZE)
+    # Adaptive collage size: 512px in Fast Draft; 640px for 1-2 items or 768px for 3-4 items in High Quality
+    if norm_quality == "fast":
+        collage_size = TRYON_FAST_COLLAGE_SIZE
+    else:
+        collage_size = min(TRYON_COLLAGE_SIZE, 640) if len(active_items) <= 2 else TRYON_COLLAGE_SIZE
+
+    collage = _build_ootd_collage([it["image"] for it in active_items], hf_token=hf_token, canvas_size=collage_size)
     prompt = _build_roll_call_prompt(
         active_items,
         is_user_photo=is_user_photo,
@@ -628,13 +832,13 @@ def generate_sdxl_tryon(
         backdrop_preset=backdrop_preset,
     )
 
-    seed_val = int(seed) if seed is not None else random.randint(1, 2**31 - 1)
-    steps = TRYON_STEPS
+    seed_val = int(seed) if seed is not None else 42
 
     def _step_cb(_pipe: Any, step_index: int, _timestep: Any, callback_kwargs: dict[str, Any]) -> dict[str, Any]:
         cur = step_index + 1
         pct = 28 + int(round((cur / max(1, steps)) * 66))
-        _emit("denoising", f"Fitting your outfit (step {cur} of {steps})…", pct, cur, steps)
+        mode_tag = "Fast Draft" if norm_quality == "fast" else "High Quality"
+        _emit("denoising", f"Fitting your outfit ({mode_tag} · step {cur} of {steps})…", pct, cur, steps)
         return callback_kwargs
 
     _emit("denoising", f"Starting outfit preview (step 0 of {steps})…", 26, 0, steps)
@@ -650,23 +854,24 @@ def generate_sdxl_tryon(
             height=h,
             num_inference_steps=steps,
             true_cfg_scale=1.0,
-            guidance_scale=1.0,
             generator=gen,
             callback_on_step_end=_step_cb,
         ).images[0]
 
     stage2_ms = int((time.perf_counter() - t_stage2) * 1000)
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
 
-    _emit("finalizing", "Finalizing high-resolution try-on preview…", 96)
+    if result_cache_key is not None:
+        _store_result_cache(result_cache_key, out_img)
+
+    _emit("finalizing", "Finalizing try-on preview…", 96)
     return {
         "image": out_img,
         "model": get_tryon_model_summary(),
         "runs": 1,
         "passes": 1,
         "stage1Cached": True,
+        "cached": False,
+        "qualityMode": norm_quality,
         "stage1Ms": stage1_ms,
         "stage2Ms": stage2_ms,
         "faceRefined": False,
@@ -674,5 +879,7 @@ def generate_sdxl_tryon(
         "dwposePreview": _encode_preview_jpg(person_aligned),
         "depthPreview": _encode_preview_jpg(collage),
         "maskPreview": _encode_preview_jpg(collage),
-        "aiDisclosure": "AI-Generated Preview · FireRed-1.1 (Apache 2.0)",
+        "aiDisclosure": (
+            f"AI-Generated Preview · FireRed-1.1 ({'Fast Draft' if norm_quality == 'fast' else 'High Quality'})"
+        ),
     }

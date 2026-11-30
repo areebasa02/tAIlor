@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react"
 import { ArrowLeft, LogOut, Sparkles } from "lucide-react"
+import { StylistMemoryPanel } from "../components/StylistMemoryHub"
 import { useApp, PRESET_PERSONAS } from "../context/AppContext"
 import { getContrastTextColor } from "../types"
 import OnboardingQuiz from "../components/OnboardingQuiz"
@@ -639,7 +640,6 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
               ["Preferred style", user.preferredStyle],
               ["Typical sizes", user.typicalSizes],
               ["Home climate", user.homeClimate],
-              ["Stylist notes", user.stylistNotes],
             ].map(([label, value], index) => (
               <div
                 key={label}
@@ -657,6 +657,9 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
               </div>
             ))}
           </div>
+
+          {/* Stylist Memory, Notes & Preferences Hub */}
+          <StylistMemoryPanel />
 
           {/* Privacy Notice */}
           <div className="rounded-2xl p-3.5 border-2 leading-relaxed bg-turquoise/10 border-turquoise/45 text-foreground">

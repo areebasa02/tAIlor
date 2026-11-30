@@ -1,7 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from "react"
 import {
   fetchAiHostHealth,
-  getApiDisplayHost,
   type AiHostHealthPayload,
   type AiHostStatusState,
 } from "../lib/aiHost"
@@ -10,7 +9,6 @@ type AiHostContextValue = {
   status: AiHostStatusState
   payload: AiHostHealthPayload | null
   statusMessage: string
-  hostLabel: string
   lastCheckedAt: number | null
   refreshHealth: () => Promise<void>
 }
@@ -82,7 +80,6 @@ export function AiHostProvider({ children }: { children: React.ReactNode }) {
         status,
         payload,
         statusMessage,
-        hostLabel: getApiDisplayHost(),
         lastCheckedAt,
         refreshHealth,
       }}

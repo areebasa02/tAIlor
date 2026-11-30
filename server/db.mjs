@@ -34,6 +34,23 @@ db.exec(`
   );
   CREATE INDEX IF NOT EXISTS idx_tryon_history_user_time
     ON tryon_history (user_id, created_at DESC);
+  CREATE TABLE IF NOT EXISTS user_stylist_notes (
+    user_id TEXT PRIMARY KEY,
+    notes TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS user_memories (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    text TEXT NOT NULL,
+    category TEXT NOT NULL DEFAULT 'preference',
+    source TEXT NOT NULL DEFAULT 'manual',
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_user_memories_user_time
+    ON user_memories (user_id, updated_at DESC);
 `)
 
 function sanitizeId(raw) {
@@ -80,7 +97,32 @@ const stmtListHistory = db.prepare(
   "SELECT id, user_id, outfit_label, subject_mode, image_path, created_at FROM tryon_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
 )
 const stmtCounts = db.prepare(
-  "SELECT (SELECT COUNT(*) FROM user_tryon_photos) AS photos, (SELECT COUNT(*) FROM tryon_history) AS history",
+  "SELECT (SELECT COUNT(*) FROM user_tryon_photos) AS photos, (SELECT COUNT(*) FROM tryon_history) AS history, (SELECT COUNT(*) FROM user_memories) AS memories",
+)
+const stmtGetNotes = db.prepare(
+  "SELECT notes, updated_at FROM user_stylist_notes WHERE user_id = ?",
+)
+const stmtUpsertNotes = db.prepare(`
+  INSERT INTO user_stylist_notes (user_id, notes, updated_at)
+  VALUES (?, ?, ?)
+  ON CONFLICT(user_id) DO UPDATE SET
+    notes = excluded.notes,
+    updated_at = excluded.updated_at
+`)
+const stmtListMemories = db.prepare(
+  "SELECT id, user_id, text, category, source, active, created_at, updated_at FROM user_memories WHERE user_id = ? ORDER BY created_at DESC LIMIT 100",
+)
+const stmtInsertMemory = db.prepare(
+  "INSERT INTO user_memories (id, user_id, text, category, source, active, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+)
+const stmtGetMemory = db.prepare(
+  "SELECT id, user_id, text, category, source, active, created_at, updated_at FROM user_memories WHERE id = ? AND user_id = ?",
+)
+const stmtUpdateMemory = db.prepare(
+  "UPDATE user_memories SET text = ?, category = ?, active = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+)
+const stmtDeleteMemory = db.prepare(
+  "DELETE FROM user_memories WHERE id = ? AND user_id = ?",
 )
 
 export function getProfileTryOnPhoto(userId) {
@@ -182,11 +224,117 @@ export function listTryOnHistory(userId, limit = 12) {
     })
 }
 
+const VALID_MEMORY_CATEGORIES = new Set([
+  "preference",
+  "dislike",
+  "fit",
+  "shoes",
+  "color",
+  "fabric",
+  "occasion",
+  "feedback",
+])
+const VALID_MEMORY_SOURCES = new Set(["manual", "chat", "feedback"])
+
+function mapMemoryRow(r) {
+  return {
+    id: String(r.id),
+    userId: String(r.user_id),
+    text: String(r.text),
+    category: String(r.category || "preference"),
+    source: String(r.source || "manual"),
+    active: Boolean(r.active),
+    createdAt: Number(r.created_at),
+    updatedAt: Number(r.updated_at),
+  }
+}
+
+export function getUserMemoriesPayload(userId) {
+  const safeId = sanitizeId(userId)
+  const notesRow = stmtGetNotes.get(safeId)
+  const rows = stmtListMemories.all(safeId)
+  return {
+    userId: safeId,
+    notes: notesRow ? String(notesRow.notes) : null,
+    notesUpdatedAt: notesRow ? Number(notesRow.updated_at) : null,
+    memories: rows.map(mapMemoryRow),
+  }
+}
+
+export function saveUserStandingNotes(userId, notes) {
+  const safeId = sanitizeId(userId)
+  const cleanNotes = String(notes ?? "").trim().slice(0, 1200)
+  const now = Date.now()
+  stmtUpsertNotes.run(safeId, cleanNotes, now)
+  return { userId: safeId, notes: cleanNotes, updatedAt: now }
+}
+
+export function addUserMemory({
+  userId,
+  text,
+  category = "preference",
+  source = "manual",
+  active = true,
+}) {
+  const safeId = sanitizeId(userId)
+  const cleanText = String(text || "").trim().replace(/\s+/g, " ").slice(0, 280)
+  if (!cleanText) {
+    throw new Error("Memory text cannot be empty.")
+  }
+  const cleanCat = VALID_MEMORY_CATEGORIES.has(String(category).toLowerCase())
+    ? String(category).toLowerCase()
+    : "preference"
+  const cleanSource = VALID_MEMORY_SOURCES.has(String(source).toLowerCase())
+    ? String(source).toLowerCase()
+    : "manual"
+
+  // Deduplicate case-insensitively for the same user
+  const existing = stmtListMemories
+    .all(safeId)
+    .find((r) => String(r.text).trim().toLowerCase() === cleanText.toLowerCase())
+  if (existing) {
+    const now = Date.now()
+    stmtUpdateMemory.run(cleanText, cleanCat, active ? 1 : 0, now, existing.id, safeId)
+    return { item: mapMemoryRow(stmtGetMemory.get(existing.id, safeId)), deduplicated: true }
+  }
+
+  const id = randomUUID()
+  const now = Date.now()
+  stmtInsertMemory.run(id, safeId, cleanText, cleanCat, cleanSource, active ? 1 : 0, now, now)
+  return { item: mapMemoryRow(stmtGetMemory.get(id, safeId)), deduplicated: false }
+}
+
+export function updateUserMemory({ userId, id, text, category, active }) {
+  const safeId = sanitizeId(userId)
+  const cur = stmtGetMemory.get(String(id), safeId)
+  if (!cur) return null
+  const nextText =
+    typeof text === "string" && text.trim()
+      ? text.trim().replace(/\s+/g, " ").slice(0, 280)
+      : String(cur.text)
+  const nextCat =
+    typeof category === "string" && VALID_MEMORY_CATEGORIES.has(category.toLowerCase())
+      ? category.toLowerCase()
+      : String(cur.category)
+  const nextActive = typeof active === "boolean" ? (active ? 1 : 0) : Number(cur.active)
+  const now = Date.now()
+  stmtUpdateMemory.run(nextText, nextCat, nextActive, now, cur.id, safeId)
+  return mapMemoryRow(stmtGetMemory.get(cur.id, safeId))
+}
+
+export function deleteUserMemory({ userId, id }) {
+  const safeId = sanitizeId(userId)
+  const cur = stmtGetMemory.get(String(id), safeId)
+  if (!cur) return { deleted: false }
+  stmtDeleteMemory.run(String(id), safeId)
+  return { deleted: true, id: String(id) }
+}
+
 export function getDbStats() {
   const row = stmtCounts.get()
   return {
-    dbPath,
     savedPhotos: Number(row?.photos || 0),
     historyCount: Number(row?.history || 0),
+    memoriesCount: Number(row?.memories || 0),
   }
 }

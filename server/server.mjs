@@ -6,12 +6,17 @@ import { readFile, stat } from "node:fs/promises"
 import { extname, join, normalize } from "node:path"
 import { fileURLToPath } from "node:url"
 import {
+  addUserMemory,
   deleteProfileTryOnPhoto,
+  deleteUserMemory,
   getDbStats,
   getProfileTryOnPhoto,
+  getUserMemoriesPayload,
   listTryOnHistory,
   recordTryOnHistory,
   saveProfileTryOnPhoto,
+  saveUserStandingNotes,
+  updateUserMemory,
 } from "./db.mjs"
 
 const root = fileURLToPath(new URL("../", import.meta.url))
@@ -388,6 +393,7 @@ function parseTryOnPayload(body) {
       bodyPreset: typeof body.bodyPreset === "string" ? body.bodyPreset : undefined,
       fitStyle: typeof body.fitStyle === "string" ? body.fitStyle : "standard",
       materialId: typeof body.materialId === "string" ? body.materialId : "porcelain",
+      qualityMode: body.qualityMode === "fast" ? "fast" : "quality",
       seed: typeof body.seed === "number" ? body.seed : undefined,
       bypassPoseCache: Boolean(body.bypassPoseCache),
     },
@@ -442,7 +448,7 @@ async function executeTryOnOnGpu(payload, jobId) {
     const message =
       err instanceof Error ? `${err.message}${causeMsg}` : "Could not reach local GPU try-on server."
     const wrapped = new Error(
-      `Local GPU try-on server unavailable (${message}). Ensure colab_server.py is running on ${visionBaseUrl}.`,
+      `Local GPU try-on server unavailable (${message}). Ensure the AI Host GPU server is running.`,
     )
     wrapped.statusCode = 502
     throw wrapped
@@ -859,8 +865,8 @@ async function handleWardrobeScan(request, response) {
   }
 }
 
-async function requestModel(prompt, temperature = 0.3, options = {}) {
-  const maxTokens = options.maxTokens ?? 450
+async function requestModelMessages(messages, temperature = 0.45, options = {}) {
+  const maxTokens = options.maxTokens ?? 420
   const timeoutMs = options.timeoutMs ?? 120_000
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
@@ -874,7 +880,7 @@ async function requestModel(prompt, temperature = 0.3, options = {}) {
     },
     body: JSON.stringify({
       model: textModel,
-      messages: [{ role: "user", content: prompt }],
+      messages,
       max_tokens: maxTokens,
       temperature,
     }),
@@ -885,7 +891,7 @@ async function requestModel(prompt, temperature = 0.3, options = {}) {
   if (!inferenceResponse.ok) {
     const message = typeof result?.error === "string"
       ? result.error
-      : result?.error?.message || result?.detail || "Local model server request failed."
+      : result?.error?.message || result?.detail || "AI host model server request failed."
     throw new Error(message)
   }
 
@@ -894,6 +900,10 @@ async function requestModel(prompt, temperature = 0.3, options = {}) {
     throw new Error("The stylist model returned an empty response.")
   }
   return text.trim()
+}
+
+function requestModel(prompt, temperature = 0.3, options = {}) {
+  return requestModelMessages([{ role: "user", content: prompt }], temperature, options)
 }
 
 function matchWardrobeItem(rawDescription, wardrobeItems) {
@@ -995,14 +1005,32 @@ async function handleStylist(request, response) {
         .map((item) => item.trim().slice(0, 120))
         .slice(0, 20)
     : []
+  const userId = typeof body.userId === "string" ? body.userId.trim() : ""
   const incomingCalendar = sanitizeIncomingCalendarEvents(body.calendarEvents || body.events)
   const sensorySensitive = Boolean(body.sensorySensitive)
-  const stylistNotes = typeof body.stylistNotes === "string" ? body.stylistNotes.trim() : ""
+  const clientNotes = typeof body.stylistNotes === "string" ? body.stylistNotes.trim() : ""
+  const clientMemories = Array.isArray(body.memories)
+    ? body.memories
+        .filter((m) => m && typeof m === "string" && m.trim())
+        .map((m) => m.trim().slice(0, 220))
+        .slice(0, 24)
+    : []
+  const dbMemPayload = userId ? getUserMemoriesPayload(userId) : { notes: null, memories: [] }
+  const dbActiveMems = dbMemPayload.memories
+    .filter((m) => m.active)
+    .map((m) => m.text)
+  const mergedMemories = Array.from(new Set([...dbActiveMems, ...clientMemories])).slice(0, 24)
+  const stylistNotes = [
+    dbMemPayload.notes !== null && dbMemPayload.notes.trim() ? dbMemPayload.notes.trim() : clientNotes,
+    mergedMemories.length > 0 ? `Saved user memory rules (MUST respect): ${mergedMemories.join("; ")}` : "",
+  ]
+    .filter(Boolean)
+    .join(" | ")
   const weatherSummary = typeof body.weather === "string" ? body.weather.trim() : ""
   const rawWardrobeItems = Array.isArray(body.wardrobe)
     ? body.wardrobe
         .filter((item) => item && typeof item.name === "string")
-        .slice(0, 40)
+        .slice(0, 64)
     : []
   const rotationSeed = hashString(
     `${styleDirection?.key || styleDirection?.label || event}::${forceRegenerate ? requestId : "base"}`,
@@ -1010,8 +1038,11 @@ async function handleStylist(request, response) {
   const wardrobeItems = rotateArray(rawWardrobeItems, rotationSeed)
   const wardrobe = wardrobeItems
     .map((item) => {
+      const colLabel = item.colorName || item.color || "neutral"
       const mat = item.material ? `, ${item.material}` : ""
-      return `${item.name} (${item.category || "item"}, ${item.color || "unknown color"}${mat})`
+      const form = item.formality ? `, ${item.formality}` : ""
+      const unworn = item.worn === 0 ? ", unworn gem" : ""
+      return `${item.name} (${item.category || "item"}, ${colLabel}${form}${mat}${unworn})`
     })
     .join(", ")
   logStylist(requestId, "request", {
@@ -1272,7 +1303,7 @@ async function handleStylist(request, response) {
     sendJson(response, 502, {
       error: error instanceof Error
         ? `${error.message}${cause}`
-        : `Could not connect to the local/Colab model server at ${textBaseUrl}.${cause}`,
+        : `Could not connect to the AI host model server.${cause}`,
     })
     return
   }
@@ -1280,12 +1311,482 @@ async function handleStylist(request, response) {
   sendJson(response, 200, {
     advice: everyday
       ? `Today's everyday outfit: ${generated[0]?.label || "personalized look"}.`
-      : `Two ${dresscode || "personalized"} looks selected from your wardrobe: ${generated
-          .map((outfit) => outfit.label)
-          .join(" and ")}.`,
+      : `I pulled together ${generated.map((outfit) => `"${outfit.label}"`).join(" and ")} from your closet for this occasion.`,
     outfits: generated,
     model: textModel,
   })
+}
+
+function detectMemoryCandidateFromChat(rawMessage) {
+  const msg = String(rawMessage || "").trim()
+  if (msg.length < 8 || msg.length > 260) return null
+  // Ignore pure questions unless they explicitly ask to remember
+  const lower = msg.toLowerCase()
+  const explicitMatch = msg.match(
+    /^(?:please\s+)?(?:remember(?:\s+that)?|keep in mind(?:\s+that)?|note(?:\s+that)?|save(?:\s+to\s+memory)?(?:\s+that)?|don'?t\s+forget(?:\s+that)?)\s+(.+)$/i,
+  )
+  let extracted = explicitMatch ? explicitMatch[1].trim() : ""
+
+  if (!extracted && !msg.endsWith("?")) {
+    const prefMatch = msg.match(
+      /\b(i\s+(?:always|never|really|usually)\s+(?:wear|prefer|love|hate|avoid|need|want)\s+[^.!?]+|i\s+(?:hate|dislike|avoid|can'?t\s+stand|don'?t\s+like|don'?t\s+wear|prefer|love)\s+[^.!?]+|(?:please\s+)?(?:never|always)\s+(?:suggest|pick|give\s+me|pair|use)\s+[^.!?]+|my\s+favorite\s+(?:color|colors|shoes?|fabric|style|piece)\s+(?:is|are)\s+[^.!?]+)/i,
+    )
+    if (prefMatch) {
+      extracted = prefMatch[1].trim()
+    }
+  }
+  if (!extracted || extracted.length < 6) return null
+  extracted = extracted.replace(/[.!]+$/, "").trim()
+  extracted = extracted.charAt(0).toUpperCase() + extracted.slice(1)
+
+  const eLow = extracted.toLowerCase()
+  let category = "preference"
+  if (/\b(hate|dislike|never|avoid|no\s+|don'?t|can'?t\s+stand|scratchy|itchy)\b/.test(eLow)) {
+    category = "dislike"
+  } else if (/\b(shoe|shoes|sneaker|loafer|boot|heel|flat|oxford|derby|mule)\b/.test(eLow)) {
+    category = "shoes"
+  } else if (/\b(fabric|wool|linen|cotton|velvet|silk|tagless|seam|sensory|soft)\b/.test(eLow)) {
+    category = "fabric"
+  } else if (/\b(color|black|white|pink|navy|gold|burgundy|olive|cream|tan|contrast|dark|light)\b/.test(eLow)) {
+    category = "color"
+  } else if (/\b(fit|fitted|relaxed|oversized|tailored|waist|wide-leg)\b/.test(eLow)) {
+    category = "fit"
+  }
+  return { text: extracted, category }
+}
+
+function classifyStylistChatIntent(message, hasCurrentOutfits) {
+  const m = String(message || "").trim()
+  const low = m.toLowerCase()
+  const words = low.split(/\s+/).filter(Boolean)
+
+  // Pure memory-saving command without asking for an outfit right now
+  if (
+    /^(?:please\s+)?(?:remember|keep in mind|note that|don'?t forget)\b/i.test(m) &&
+    !/\b(style|outfit|wear|generate|show|build|pick)\b/i.test(m)
+  ) {
+    return "chat"
+  }
+
+  // Pure greetings / chitchat / ultra-short ambiguous prompts
+  if (
+    words.length <= 2 &&
+    /^(hi|hey|hello|yo|sup|thanks|thank you|cool|nice|ok|okay|help|idk|hmm|what\??)[!.?]*$/i.test(low)
+  ) {
+    return "chat"
+  }
+
+  // Refinements when outfits are already on screen
+  if (
+    hasCurrentOutfits &&
+    /\b(swap|change|switch|replace|instead|drop|remove|no\s+jacket|no\s+outerwear|darker|lighter|warmer|cooler|casual|formal|dressier|comfier|more\s+comfortable|black\s+shoes|light\s+shoes|dark\s+shoes|another|different|tweak|adjust|update|try\s+with)\b/i.test(
+      low,
+    )
+  ) {
+    return "outfit"
+  }
+
+  // Wardrobe inventory / pure fashion advice questions ("do X go with Y?", "what shoes do I own?", "how many unworn?")
+  if (
+    /\b(do\s+.+\s+(?:go|work|match)\s+with|can\s+i\s+wear\s+.+\s+with|what\s+(?:shoes|tops|items|unworn|pieces)\s+do\s+i\s+(?:have|own)|how\s+many|tell\s+me\s+about\s+my\s+closet|why\s+did\s+you\s+pick|explain|is\s+.+\s+considered\s+(?:formal|business|casual))\b/i.test(
+      low,
+    ) &&
+    !/\b(build|create|generate|put\s+together|give\s+me\s+(?:an?\s+)?outfit|show\s+me\s+(?:a\s+)?look)\b/i.test(low)
+  ) {
+    return "chat"
+  }
+
+  // Explicit outfit / event / occasion / styling cues
+  if (
+    /\b(outfit|outfits|look|looks|wear|style|styling|dress\s+me|dinner|lunch|brunch|coffee|meeting|interview|presentation|date|wedding|party|office|work|class|campus|lab|walk|errands|commute|flight|travel|rain|cold|warm|casual|smart-casual|business|formal|creative|snoopy|unworn|cardigan|blazer|trousers|jeans|skirt|dress|jumpsuit|shoes|loafers|boots|sneakers)\b/i.test(
+      low,
+    )
+  ) {
+    return "outfit"
+  }
+
+  return words.length <= 4 ? "chat" : "outfit"
+}
+
+function buildSuggestionsForTurn({ intent, outfits, wardrobeItems }) {
+  const hasUnworn = wardrobeItems.some((i) => i.worn === 0)
+  const hasSnoopy = wardrobeItems.some((i) => /snoopy/i.test(i.name))
+  if (intent === "outfit" && outfits.length > 0) {
+    const chips = ["Swap to dark shoes", "Swap to light shoes", "Make it more relaxed"]
+    if (outfits.some((o) => o.items?.some((it) => it.type === "Outerwear"))) {
+      chips[2] = "Remove the outer layer"
+    } else {
+      chips.push("Add a layer")
+    }
+    return chips.slice(0, 4)
+  }
+  const starters = [
+    "Style me for a smart-casual dinner tonight",
+    hasSnoopy ? "Build a cute look with my Snoopy cardigan" : hasUnworn ? "Style one of my unworn closet gems" : "Give me a sharp office look with dark shoes",
+    "Which of my shoes work best for business vs casual?",
+  ]
+  return starters
+}
+
+async function buildSingleStylistOutfit({
+  prompt,
+  temperature,
+  wardrobeItems,
+  previousOutfitNames,
+  index,
+  eventLabel,
+  dresscode,
+  weatherSummary,
+  calendarPromptBlock,
+}) {
+  const raw = await requestModel(prompt, temperature, { maxTokens: 320 })
+  const parsedResponse = raw.match(/```(?:text)?\s*([\s\S]*?)```/i)
+  const responseText = (parsedResponse ? parsedResponse[1] : raw).trim()
+  let outfit = parseOutfitResponse(responseText)
+  let usedFallback = false
+  if (!outfit || !Array.isArray(outfit.items) || outfit.items.length < 2) {
+    usedFallback = true
+    outfit = {
+      label: `Styled Look ${index + 1}`,
+      items: wardrobeItems.slice(0, 3).map((item) => ({ type: item.category, desc: item.name })),
+    }
+  }
+  const usedWardrobeNames = new Set()
+  const usedCategories = new Set()
+  const reusedNames = new Set(previousOutfitNames)
+  const generatedMatches = outfit.items
+    .map((generatedItem) =>
+      matchWardrobeItem(generatedItem?.desc || generatedItem?.name || "", wardrobeItems),
+    )
+    .filter(Boolean)
+  const candidates = generatedMatches.filter((item) => {
+    if (usedWardrobeNames.has(item.name)) return false
+    usedWardrobeNames.add(item.name)
+    return true
+  })
+  const allCandidates = [...candidates, ...wardrobeItems].filter(
+    (item, itemIndex, items) =>
+      items.findIndex((candidate) => candidate.name === item.name) === itemIndex,
+  )
+  const modelChoseFullBody = candidates.some((item) => categoryKey(item) === "full_body")
+  const hasFullBodyInCloset = wardrobeItems.some((item) => categoryKey(item) === "full_body")
+  const hasSeparatesInCloset =
+    wardrobeItems.some((item) => categoryKey(item) === "tops") &&
+    wardrobeItems.some((item) => categoryKey(item) === "bottoms")
+  const useFullBody = modelChoseFullBody || (hasFullBodyInCloset && !hasSeparatesInCloset)
+  const requiredCategories = useFullBody ? ["full_body", "shoes"] : ["tops", "bottoms", "shoes"]
+  const selectedWardrobe = []
+  for (const requiredCategory of requiredCategories) {
+    const categoryCandidates = allCandidates.filter((item) => categoryKey(item) === requiredCategory)
+    const match =
+      categoryCandidates.find((item) => !reusedNames.has(item.name.toLowerCase())) ||
+      categoryCandidates[0]
+    if (match) {
+      selectedWardrobe.push(match)
+      usedCategories.add(requiredCategory)
+      usedWardrobeNames.add(match.name)
+    }
+  }
+  for (const item of candidates) {
+    const category = categoryKey(item)
+    if (selectedWardrobe.length >= 5 || usedCategories.has(category)) continue
+    if (useFullBody && (category === "tops" || category === "bottoms")) continue
+    if (!useFullBody && category === "full_body") continue
+    selectedWardrobe.push(item)
+    usedCategories.add(category)
+  }
+  const finalItems = selectedWardrobe.map((selected) => ({
+    type: itemType(selected),
+    desc: selected.name,
+    color: selected.color || "#6B7280",
+    emoji: emojiForCategoryKey(categoryKey(selected)),
+  }))
+  const explanationPrompt = [
+    "You are a warm, perceptive personal stylist explaining why this outfit works.",
+    `Request: ${eventLabel}.`,
+    dresscode ? `Dress code: ${dresscode}.` : "",
+    weatherSummary ? `Live weather: ${weatherSummary}.` : "",
+    calendarPromptBlock,
+    `Chosen pieces: ${finalItems.map((item) => `${item.desc} (${item.type})`).join(", ")}.`,
+    "In 2 crisp, natural sentences, explain why these exact colors, shoe formality, and fabrics work together. Return ONLY the 2 sentences.",
+  ]
+    .filter(Boolean)
+    .join("\n")
+  const rationale = await requestModel(explanationPrompt, 0.4, { maxTokens: 160 })
+  const finalLabel = titleForFinalItems(outfit.label, index, finalItems)
+  return {
+    id: Date.now() + index,
+    label: finalLabel,
+    dresscodeMatch: `${dresscode || "Personal Stylist"} pick`,
+    rationale,
+    whyExplanation: rationale,
+    usedFallback,
+    items: finalItems,
+  }
+}
+
+async function handleStylistChat(request, response) {
+  const body = await readJsonBody(request, 384_000)
+  const message = typeof body.message === "string" ? body.message.trim() : ""
+  if (!message) {
+    sendJson(response, 400, { error: "Please type a message for your stylist." })
+    return
+  }
+
+  const userId = typeof body.userId === "string" ? body.userId.trim() : "guest"
+  const userName = typeof body.userName === "string" ? body.userName.trim().split(" ")[0] : ""
+  const dresscode = typeof body.dresscode === "string" ? body.dresscode.trim() : ""
+  const weatherSummary = typeof body.weather === "string" ? body.weather.trim() : ""
+  const sensorySensitive = Boolean(body.sensorySensitive)
+  const lowDecisionMode = Boolean(body.lowDecisionMode)
+  const incomingCalendar = sanitizeIncomingCalendarEvents(body.calendarEvents || body.events)
+  const history = Array.isArray(body.history)
+    ? body.history
+        .filter((h) => h && (h.role === "user" || h.role === "stylist") && typeof h.text === "string" && h.text.trim())
+        .slice(-8)
+    : []
+  const currentOutfits = Array.isArray(body.currentOutfits) ? body.currentOutfits.slice(0, 3) : []
+  const rawWardrobeItems = Array.isArray(body.wardrobe)
+    ? body.wardrobe.filter((item) => item && typeof item.name === "string").slice(0, 64)
+    : []
+
+  // 1. Check & persist auto-learned durable preference from user's message
+  let savedMemory = null
+  const memCandidate = detectMemoryCandidateFromChat(message)
+  if (memCandidate && userId) {
+    try {
+      const added = addUserMemory({
+        userId,
+        text: memCandidate.text,
+        category: memCandidate.category,
+        source: "chat",
+        active: true,
+      })
+      if (!added.deduplicated) {
+        savedMemory = added.item
+      }
+    } catch {
+      // Non-fatal if DB write fails
+    }
+  }
+
+  // 2. Gather full standing notes + active memories + feedback notes
+  const dbMemPayload = getUserMemoriesPayload(userId)
+  const clientMemories = Array.isArray(body.memories)
+    ? body.memories.filter((m) => typeof m === "string" && m.trim()).map((m) => m.trim())
+    : []
+  const activeMemories = Array.from(
+    new Set([
+      ...dbMemPayload.memories.filter((m) => m.active).map((m) => m.text),
+      ...clientMemories,
+    ]),
+  ).slice(0, 24)
+  const standingNotes =
+    dbMemPayload.notes !== null && dbMemPayload.notes.trim()
+      ? dbMemPayload.notes.trim()
+      : typeof body.stylistNotes === "string"
+        ? body.stylistNotes.trim()
+        : ""
+
+  const wardrobeSummary = rawWardrobeItems
+    .map((item) => {
+      const col = item.colorName || item.color || "neutral"
+      const form = item.formality ? `, ${item.formality}` : ""
+      const mat = item.material ? `, ${item.material}` : ""
+      const unworn = item.worn === 0 ? ", UNWORN GEM" : ""
+      return `${item.name} [${item.category || "Item"} · ${col}${form}${mat}${unworn}]`
+    })
+    .join("; ")
+
+  const calendarPromptBlock =
+    incomingCalendar.length > 0
+      ? `Upcoming schedule: ${incomingCalendar
+          .slice(0, 4)
+          .map((ev) => `${ev.summary}${ev.timeLabel ? ` (${ev.timeLabel})` : ""}`)
+          .join("; ")}.`
+      : ""
+
+  const currentOutfitsBlock =
+    currentOutfits.length > 0
+      ? `Outfits currently on screen: ${currentOutfits
+          .map(
+            (o, i) =>
+              `Look ${i + 1} "${o.label}": ${(o.items || []).map((it) => `${it.type}: ${it.desc}`).join(", ")}`,
+          )
+          .join(" | ")}.`
+      : ""
+
+  const intent = classifyStylistChatIntent(message, currentOutfits.length > 0)
+
+  try {
+    if (intent === "chat") {
+      const systemPrompt = [
+        `You are tAIlor, a warm, witty, genuinely conversational personal wardrobe stylist talking with ${userName || "the wearer"}.`,
+        "Speak like a trusted, stylish friend — natural, encouraging, concise (2 to 4 sentences), never robotic or bullet-stuffed.",
+        "Always ground your advice in actual items from their closet when relevant (mentioning exact piece names, light vs. dark shoe options, or formality levels).",
+        "If their message is vague (e.g. just 'hey' or 'not sure what to wear'), greet them warmly, reference today's weather or one great piece in their closet, and ask ONE easy follow-up question about where they're headed or the vibe they want.",
+        savedMemory ? `Acknowledge naturally that you just noted their preference ("${savedMemory.text}") in your Stylist Memory.` : "",
+        weatherSummary ? `Current weather: ${weatherSummary}.` : "",
+        calendarPromptBlock,
+        sensorySensitive ? "Accessibility note: Wearer is sensory-sensitive (prefers tagless, soft, non-scratchy fabrics)." : "",
+        standingNotes ? `Standing profile notes: ${standingNotes}` : "",
+        activeMemories.length > 0 ? `Saved user memories to honor: ${activeMemories.join("; ")}` : "",
+        currentOutfitsBlock,
+        wardrobeSummary ? `Wearer's closet inventory: ${wardrobeSummary}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n")
+
+      const chatMessages = [
+        { role: "system", content: systemPrompt },
+        ...history.map((h) => ({
+          role: h.role === "stylist" ? "assistant" : "user",
+          content: h.text,
+        })),
+        { role: "user", content: message },
+      ]
+
+      const reply = await requestModelMessages(chatMessages, 0.55, { maxTokens: 260 })
+      sendJson(response, 200, {
+        intent: "chat",
+        reply,
+        advice: reply,
+        outfits: [],
+        savedMemory,
+        suggestions: buildSuggestionsForTurn({ intent: "chat", outfits: [], wardrobeItems: rawWardrobeItems }),
+        model: textModel,
+      })
+      return
+    }
+
+    // intent === "outfit": Generate or refine 1-2 grounded closet looks + a conversational reply!
+    const historyContext = history
+      .slice(-4)
+      .map((h) => `${h.role === "user" ? "User" : "Stylist"}: ${h.text}`)
+      .join(" | ")
+    const rotationSeed = hashString(`${message}::${Date.now()}`)
+    const rotatedWardrobe = rotateArray(rawWardrobeItems, rotationSeed)
+    const compactWardrobe = rotatedWardrobe
+      .map((item) => {
+        const col = item.colorName || item.color || "neutral"
+        const form = item.formality ? `, ${item.formality}` : ""
+        const mat = item.material ? `, ${item.material}` : ""
+        const unworn = item.worn === 0 ? ", unworn gem" : ""
+        return `${item.name} (${item.category}, ${col}${form}${mat}${unworn})`
+      })
+      .join(", ")
+
+    const baseBuilderPrompt = [
+      "You are an expert personal stylist selecting an outfit strictly from the wearer's closet.",
+      `Latest wearer message: "${message}".`,
+      historyContext ? `Recent conversation context: ${historyContext}` : "",
+      currentOutfitsBlock
+        ? `${currentOutfitsBlock} If the wearer is asking to tweak/adjust the current look (e.g. swap shoes, remove outerwear, make it warmer/dressier), keep the parts that work and apply their exact adjustment!`
+        : "",
+      dresscode ? `Requested dress code: ${dresscode}.` : "",
+      weatherSummary
+        ? `Live weather: ${weatherSummary}. Match fabric weight & outerwear to temperature/rain.`
+        : "",
+      calendarPromptBlock,
+      sensorySensitive ? "Prioritize soft, tagless, sensory-friendly fabrics." : "",
+      standingNotes ? `Profile preferences: ${standingNotes}.` : "",
+      activeMemories.length > 0
+        ? `CRITICAL SAVED MEMORIES (must obey): ${activeMemories.join("; ")}.`
+        : "",
+      "Pay close attention to SHOE color (light/cream/white/tan vs dark/black/navy/espresso/burgundy) and SHOE formality (casual, smart-casual, business, formal) so the shoes match the outfit's dress level and any user request!",
+      compactWardrobe ? `Available wardrobe: ${compactWardrobe}. Use ONLY exact item names from this list.` : "",
+      "Return ONLY these labeled lines, with no markdown or extra text:",
+      "LABEL: short evocative outfit name",
+      "FULL BODY: exact wardrobe item name (optional — use instead of TOP and BOTTOM for a dress, jumpsuit, or coveralls)",
+      "TOP: exact wardrobe item name (omit if using FULL BODY)",
+      "BOTTOM: exact wardrobe item name (omit if using FULL BODY)",
+      "SHOES: exact wardrobe item name",
+      "OUTERWEAR: exact wardrobe item name (optional — omit if user asked for no jacket/outerwear or weather is warm)",
+      "ACCESSORY: exact wardrobe item name (optional)",
+    ]
+      .filter(Boolean)
+      .join("\n")
+
+    const numOutfits = lowDecisionMode ? 1 : 2
+    const previousOutfitNames = new Set()
+    const outfits = []
+
+    const firstOutfit = await buildSingleStylistOutfit({
+      prompt: `${baseBuilderPrompt}\nMake this the primary, spot-on look for their request.`,
+      temperature: 0.35,
+      wardrobeItems: rotatedWardrobe,
+      previousOutfitNames,
+      index: 0,
+      eventLabel: message,
+      dresscode,
+      weatherSummary,
+      calendarPromptBlock,
+    })
+    outfits.push(firstOutfit)
+    firstOutfit.items.forEach((it) => previousOutfitNames.add(it.desc.toLowerCase()))
+
+    if (numOutfits > 1) {
+      const avoidLine = `VARIETY RULE: Pick a noticeably different top/bottom/dress and a contrasting shoe option from Look 1 (avoid reusing: ${Array.from(previousOutfitNames).join(", ")}).`
+      const secondOutfit = await buildSingleStylistOutfit({
+        prompt: `${baseBuilderPrompt}\n${avoidLine}\nMake this a creative or contrasting second option.`,
+        temperature: 0.55,
+        wardrobeItems: rotatedWardrobe,
+        previousOutfitNames,
+        index: 1,
+        eventLabel: message,
+        dresscode,
+        weatherSummary,
+        calendarPromptBlock,
+      })
+      outfits.push(secondOutfit)
+    }
+
+    // Generate a warm, conversational chat reply referencing the actual chosen looks!
+    const replyMessages = [
+      {
+        role: "system",
+        content: [
+          `You are tAIlor, a warm, conversational personal stylist chatting with ${userName || "the wearer"}.`,
+          "Write a natural, friendly 2-3 sentence conversational reply introducing the outfit(s) you just pulled from their closet.",
+          "Reference specific pieces you chose (especially how the shoes & colors fit their vibe/weather) and invite them to tweak anything (like swapping light/dark shoes or layers).",
+          savedMemory ? `Briefly mention you also saved "${savedMemory.text}" to your Stylist Memory.` : "",
+          "Do NOT use bullet lists or markdown headers — sound like a real stylist texting a client.",
+        ]
+          .filter(Boolean)
+          .join("\n"),
+      },
+      ...history.slice(-4).map((h) => ({
+        role: h.role === "stylist" ? "assistant" : "user",
+        content: h.text,
+      })),
+      {
+        role: "user",
+        content: `${message}\n\n[Outfits you just styled for them: ${outfits
+          .map((o) => `"${o.label}" (${o.items.map((i) => i.desc).join(", ")})`)
+          .join(" AND ")}]`,
+      },
+    ]
+    const reply = await requestModelMessages(replyMessages, 0.55, { maxTokens: 200 })
+
+    sendJson(response, 200, {
+      intent: "outfit",
+      reply,
+      advice: reply,
+      outfits,
+      savedMemory,
+      suggestions: buildSuggestionsForTurn({ intent: "outfit", outfits, wardrobeItems: rawWardrobeItems }),
+      model: textModel,
+    })
+  } catch (error) {
+    const cause =
+      error instanceof Error && error.cause instanceof Error ? ` (${error.cause.message})` : ""
+    sendJson(response, 502, {
+      error:
+        error instanceof Error
+          ? `${error.message}${cause}`
+          : `Could not connect to the AI host model server.${cause}`,
+    })
+  }
 }
 
 function cleanWeatherAdviceText(raw) {
@@ -1833,7 +2334,7 @@ async function handleWeatherAdvice(request, response) {
     sendJson(response, 502, {
       error: error instanceof Error
         ? `${error.message}${cause}`
-        : `Could not connect to the local model server at ${textBaseUrl}.${cause}`,
+        : `Could not connect to the AI host model server.${cause}`,
     })
   }
 }
@@ -1885,7 +2386,7 @@ const server = createServer(async (request, response) => {
       return
     }
 
-    if (url.pathname === "/api/stylist" && request.method === "POST") {
+    if ((url.pathname === "/api/stylist" || url.pathname === "/api/stylist/chat") && request.method === "POST") {
       const clientIp = getClientIp(request)
       const limit = checkRateLimit("stylist", clientIp, STYLIST_RATE_LIMIT_PER_MIN)
       if (!limit.allowed) {
@@ -1903,10 +2404,14 @@ const server = createServer(async (request, response) => {
       }
       llmInflightCount += 1
       try {
-        await handleStylist(request, response)
+        if (url.pathname === "/api/stylist/chat") {
+          await handleStylistChat(request, response)
+        } else {
+          await handleStylist(request, response)
+        }
       } finally {
         llmInflightCount = Math.max(0, llmInflightCount - 1)
-        console.log(`[api] POST /api/stylist ip=${clientIp} status=${response.statusCode} (${Date.now() - startedAt}ms)`)
+        console.log(`[api] POST ${url.pathname} ip=${clientIp} status=${response.statusCode} (${Date.now() - startedAt}ms)`)
       }
       return
     }
@@ -2005,6 +2510,73 @@ const server = createServer(async (request, response) => {
       const items = listTryOnHistory(userId, 12)
       sendJson(response, 200, { items })
       return
+    }
+
+    // Stylist Memory & Standing Notes CRUD API
+    const profileNotesMatch = url.pathname.match(/^\/api\/profile\/([^/]+)\/memories\/notes$/)
+    if (profileNotesMatch && (request.method === "PUT" || request.method === "POST")) {
+      const userId = decodeURIComponent(profileNotesMatch[1])
+      const body = await readJsonBody(request, 64_000)
+      const saved = saveUserStandingNotes(userId, typeof body?.notes === "string" ? body.notes : "")
+      sendJson(response, 200, saved)
+      return
+    }
+
+    const profileMemoryItemMatch = url.pathname.match(/^\/api\/profile\/([^/]+)\/memories\/([^/]+)$/)
+    if (profileMemoryItemMatch) {
+      const userId = decodeURIComponent(profileMemoryItemMatch[1])
+      const memoryId = decodeURIComponent(profileMemoryItemMatch[2])
+      if (memoryId !== "notes") {
+        if (request.method === "PATCH" || request.method === "PUT") {
+          const body = await readJsonBody(request, 64_000)
+          const updated = updateUserMemory({
+            userId,
+            id: memoryId,
+            text: body?.text,
+            category: body?.category,
+            active: body?.active,
+          })
+          if (!updated) {
+            sendJson(response, 404, { error: "Memory item not found." })
+            return
+          }
+          sendJson(response, 200, { item: updated })
+          return
+        }
+        if (request.method === "DELETE") {
+          const deleted = deleteUserMemory({ userId, id: memoryId })
+          sendJson(response, 200, deleted)
+          return
+        }
+      }
+    }
+
+    const profileMemoriesMatch = url.pathname.match(/^\/api\/profile\/([^/]+)\/memories$/)
+    if (profileMemoriesMatch) {
+      const userId = decodeURIComponent(profileMemoriesMatch[1])
+      if (request.method === "GET") {
+        const payload = getUserMemoriesPayload(userId)
+        sendJson(response, 200, payload)
+        return
+      }
+      if (request.method === "POST") {
+        const body = await readJsonBody(request, 64_000)
+        try {
+          const result = addUserMemory({
+            userId,
+            text: body?.text,
+            category: body?.category || "preference",
+            source: body?.source || "manual",
+            active: body?.active !== false,
+          })
+          sendJson(response, 200, result)
+        } catch (err) {
+          sendJson(response, 400, {
+            error: err instanceof Error ? err.message : "Could not add memory.",
+          })
+        }
+        return
+      }
     }
 
     if (url.pathname.startsWith("/api/try-on/jobs/")) {
@@ -2137,8 +2709,6 @@ const server = createServer(async (request, response) => {
       const httpCode = healthStatus === "ok" || healthStatus === "loading" ? 200 : 503
       sendJson(response, httpCode, {
         status: healthStatus,
-        proxyPort: port,
-        backendUrl: backendHealthUrl,
         backend,
         queue: {
           tryOnRunning: activeTryOnJobId ? 1 : 0,
@@ -2147,14 +2717,16 @@ const server = createServer(async (request, response) => {
         },
         features: {
           stylist: true,
+          stylistChat: true,
           weatherAdvice: true,
           wardrobeScan: true,
           tryOn: true,
           calendar: true,
           profilePhotoDb: true,
+          memoriesDb: true,
         },
         database: getDbStats(),
-        ...(backendError ? { error: backendError } : {}),
+        ...(backendError ? { error: "AI host GPU server is unreachable." } : {}),
       })
       return
     }
@@ -2164,10 +2736,6 @@ const server = createServer(async (request, response) => {
         mock: wardrobeScanMock,
         textModel,
         visionModel,
-        llmBaseUrl,
-        textBaseUrl,
-        visionBaseUrl,
-        scanUrl: wardrobeScanUrl,
       })
       return
     }

@@ -3,7 +3,7 @@ import { AlertTriangle, Clock, RefreshCw, X } from "lucide-react"
 import { useAiHost } from "../context/AiHostContext"
 
 export function AiHostHeaderPill() {
-  const { status, payload, statusMessage, hostLabel, lastCheckedAt, refreshHealth } = useAiHost()
+  const { status, payload, statusMessage, lastCheckedAt, refreshHealth } = useAiHost()
   const [open, setOpen] = useState(false)
   const [refreshing, setRefreshing] = useState(false)
   const containerRef = useRef<HTMLDivElement | null>(null)
@@ -114,12 +114,6 @@ export function AiHostHeaderPill() {
 
           <div className="rounded-xl p-2.5 bg-muted/70 border border-border space-y-1.5 text-[11px]">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-muted-foreground">Endpoint</span>
-              <span className="font-mono font-semibold text-foreground truncate max-w-[165px]">
-                {hostLabel}
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
               <span className="font-medium text-muted-foreground">Stylist (Qwen 3B)</span>
               <span className={`font-semibold ${backendLoaded?.text ? "text-green" : "text-muted-foreground"}`}>
                 {status === "offline" ? "Offline" : backendLoaded?.text ? "Ready" : "Loading…"}
@@ -132,7 +126,7 @@ export function AiHostHeaderPill() {
               </span>
             </div>
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-muted-foreground">Try-On (SDXL)</span>
+              <span className="font-medium text-muted-foreground">Try-On (FireRed 1.1)</span>
               <span className={`font-semibold ${status === "online" ? "text-green" : "text-muted-foreground"}`}>
                 {status === "offline"
                   ? "Offline"
