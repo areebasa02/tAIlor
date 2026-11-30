@@ -74,7 +74,7 @@ _cutout_mem_cache: OrderedDict[str, Image.Image] = OrderedDict()
 _result_mem_cache: OrderedDict[str, dict[str, Any]] = OrderedDict()
 _MAX_CUTOUT_MEM_CACHE = 96
 _MAX_RESULT_MEM_CACHE = 32
-_CACHE_SCHEMA_VERSION = "v2-fused-nf4"
+_CACHE_SCHEMA_VERSION = "v3-6item-weighted"
 
 # Map UI body-shape labels / preset IDs to static mannequin body slugs
 _MANNEQUIN_BODY_ALIASES: dict[str, str] = {
@@ -256,7 +256,7 @@ def _load_birefnet(hf_token: str | None = None) -> Any:
 
 
 def _quantize_module_nf4(module: nn.Module, skip_prefix: str = "") -> None:
-    """In-place 4-bit NF4 quantization (without double-quant) after fusing Lightning LoRA in BF16."""
+    """In-place 4-bit NF4 quantization (with double-quant) after fusing Lightning LoRA in BF16."""
     import bitsandbytes as bnb
 
     for name, child in list(module.named_children()):
@@ -269,13 +269,13 @@ def _quantize_module_nf4(module: nn.Module, skip_prefix: str = "") -> None:
                 child.out_features,
                 bias=child.bias is not None,
                 compute_dtype=torch.bfloat16,
-                compress_statistics=False,
+                compress_statistics=True,
                 quant_type="nf4",
             )
             new_linear.weight = bnb.nn.Params4bit(
                 child.weight.data.to(torch.bfloat16),
                 requires_grad=False,
-                compress_statistics=False,
+                compress_statistics=True,
                 quant_type="nf4",
             )
             if child.bias is not None:
@@ -305,7 +305,7 @@ def _load_firered_pipeline(hf_token: str | None = None) -> Any:
         load_in_4bit=True,
         bnb_4bit_quant_type="nf4",
         bnb_4bit_compute_dtype=torch.bfloat16,
-        bnb_4bit_use_double_quant=False,
+        bnb_4bit_use_double_quant=True,
     )
     hf_kwargs: dict[str, Any] = {"token": hf_token} if hf_token else {}
     pipe = QwenImageEditPlusPipeline.from_pretrained(
@@ -334,13 +334,17 @@ def _load_firered_pipeline(hf_token: str | None = None) -> Any:
 
     print("[TryOn-v2] Quantizing fused transformer to 4-bit NF4 & pinning in VRAM...", flush=True)
     _quantize_module_nf4(pipe.transformer)
+    if hasattr(pipe.vae, "enable_tiling"):
+        pipe.vae.enable_tiling()
+    if hasattr(pipe.vae, "enable_slicing"):
+        pipe.vae.enable_slicing()
     if torch.cuda.is_available():
         pipe.transformer.to("cuda")
         pipe.vae.to("cuda")
         gc.collect()
         torch.cuda.empty_cache()
         alloc_gb = torch.cuda.memory_allocated() / (1024**3)
-        print(f"[TryOn-v2] Pinned in VRAM ({alloc_gb:.2f} GB allocated).", flush=True)
+        print(f"[TryOn-v2] Pinned in VRAM ({alloc_gb:.2f} GB allocated, VAE tiling enabled).", flush=True)
 
     _firered_pipe = pipe
     print(f"[TryOn-v2] Ready in {time.perf_counter() - t0:.1f}s ({get_tryon_model_summary()})", flush=True)
@@ -394,6 +398,8 @@ def _cutout_garment_birefnet(
                 pass
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda":
+        torch.cuda.empty_cache()
     model = _load_birefnet(hf_token=hf_token)
     model.to(device)
     try:
@@ -469,8 +475,12 @@ def _normalize_slot(raw_type: str, desc: str) -> str:
         k in d for k in ("shoe", "boot", "sneaker", "loafer", "oxford", "mary jane", "heel", "sandal")
     ):
         return "shoes"
-    if any(k in t for k in ("accessor", "bag", "tote", "belt", "watch", "earring", "necklace", "bracelet", "choker")) or any(
-        k in d for k in ("choker", "necklace", "pendant", "earring", "bracelet", "cuff", "ring", "sunglass", "beanie", "scarf")
+    if any(k in t for k in ("accessor", "bag", "tote", "belt", "watch", "earring", "necklace", "bracelet", "choker", "backpack", "briefcase", "scarf")) or any(
+        k in d for k in (
+            "choker", "necklace", "pendant", "earring", "bracelet", "cuff", "ring", "signet",
+            "sunglass", "glasses", "beanie", "scarf", "backpack", "briefcase", "tote", "crossbody",
+            "purse", "clutch", "belt", "watch", "pocket square", "pin", "brooch", "hat", "beret",
+        )
     ):
         return "accessory"
     return "top"
@@ -505,24 +515,106 @@ def _build_ootd_collage(
     hf_token: str | None = None,
     canvas_size: int = TRYON_COLLAGE_SIZE,
 ) -> Image.Image:
+    """Arrange 1–6 garment cutouts into a clean weighted 2-row OOTD reference board."""
     bg_color = (242, 242, 242)
     canvas = Image.new("RGB", (canvas_size, canvas_size), bg_color)
-    items = list(garment_imgs[:4])
+    items = list(garment_imgs[:6])
     n = len(items)
     if n == 0:
         return canvas
-    cols = 1 if n == 1 else 2
-    rows = 1 if n <= 2 else 2
-    cell_w, cell_h = canvas_size // cols, canvas_size // rows
-    margin = 20
+
+    # Weighted cell boxes (x0, y0, cell_w, cell_h) giving primary garments larger area
+    boxes: list[tuple[int, int, int, int]] = []
+    if n == 1:
+        boxes = [(0, 0, canvas_size, canvas_size)]
+    elif n == 2:
+        cw = canvas_size // 2
+        boxes = [(0, 0, cw, canvas_size), (cw, 0, canvas_size - cw, canvas_size)]
+    elif n == 3:
+        top_h = int(canvas_size * 0.54)
+        bot_h = canvas_size - top_h
+        cw = canvas_size // 2
+        boxes = [
+            (0, 0, cw, top_h),
+            (cw, 0, canvas_size - cw, top_h),
+            (canvas_size // 4, top_h, canvas_size // 2, bot_h),
+        ]
+    elif n == 4:
+        cw = canvas_size // 2
+        ch = canvas_size // 2
+        boxes = [
+            (0, 0, cw, ch),
+            (cw, 0, canvas_size - cw, ch),
+            (0, ch, cw, canvas_size - ch),
+            (cw, ch, canvas_size - cw, canvas_size - ch),
+        ]
+    elif n == 5:
+        # 2 large cells on top (primary garments) + 3 crisp cells on bottom (bottom/shoes/accessories)
+        top_h = int(canvas_size * 0.56)
+        bot_h = canvas_size - top_h
+        cw_top = canvas_size // 2
+        cw_bot = canvas_size // 3
+        boxes = [
+            (0, 0, cw_top, top_h),
+            (cw_top, 0, canvas_size - cw_top, top_h),
+            (0, top_h, cw_bot, bot_h),
+            (cw_bot, top_h, cw_bot, bot_h),
+            (cw_bot * 2, top_h, canvas_size - cw_bot * 2, bot_h),
+        ]
+    else:
+        # 6 items: 3 on top (54%) + 3 on bottom (46%)
+        top_h = int(canvas_size * 0.54)
+        bot_h = canvas_size - top_h
+        cw = canvas_size // 3
+        boxes = [
+            (0, 0, cw, top_h),
+            (cw, 0, cw, top_h),
+            (cw * 2, 0, canvas_size - cw * 2, top_h),
+            (0, top_h, cw, bot_h),
+            (cw, top_h, cw, bot_h),
+            (cw * 2, top_h, canvas_size - cw * 2, bot_h),
+        ]
+
+    margin = 16 if n >= 5 else 20
     for idx, g_img in enumerate(items):
         cut = _prepare_collage_cutout(g_img, hf_token=hf_token, bg_rgb=bg_color)
-        cut.thumbnail((cell_w - 2 * margin, cell_h - 2 * margin), Image.Resampling.LANCZOS)
-        r, c = divmod(idx, cols)
-        ox = c * cell_w + (cell_w - cut.width) // 2
-        oy = r * cell_h + (cell_h - cut.height) // 2
+        x0, y0, cell_w, cell_h = boxes[idx]
+        max_w = max(32, cell_w - 2 * margin)
+        max_h = max(32, cell_h - 2 * margin)
+        cut.thumbnail((max_w, max_h), Image.Resampling.LANCZOS)
+        ox = x0 + (cell_w - cut.width) // 2
+        oy = y0 + (cell_h - cut.height) // 2
         canvas.paste(cut, (ox, oy))
     return canvas
+
+
+def _accessory_placement_clause(idx: int, desc: str) -> str:
+    d = desc.lower()
+    if "choker" in d:
+        return f"({idx}) the {desc} worn snugly and visibly around the neck"
+    if any(k in d for k in ("necklace", "pendant", "chain")):
+        return f"({idx}) the {desc} worn visibly around the neck"
+    if any(k in d for k in ("earring", "hoop", "stud")):
+        return f"({idx}) the {desc} worn cleanly on the ears"
+    if any(k in d for k in ("watch", "bracelet", "cuff", "bangle")):
+        return f"({idx}) the {desc} worn visibly on the wrist"
+    if any(k in d for k in ("ring", "signet")):
+        return f"({idx}) the {desc} worn on the finger"
+    if any(k in d for k in ("backpack",)):
+        return f"({idx}) the {desc} worn over the shoulder or carried naturally"
+    if any(k in d for k in ("crossbody", "tote", "bag", "briefcase", "purse", "clutch")):
+        return f"({idx}) the {desc} carried naturally at the side or over the shoulder"
+    if any(k in d for k in ("sunglass", "glasses")):
+        return f"({idx}) the {desc} worn on the face"
+    if any(k in d for k in ("beanie", "hat", "cap", "beret")):
+        return f"({idx}) the {desc} worn on the head"
+    if any(k in d for k in ("scarf", "wrap")):
+        return f"({idx}) the {desc} draped naturally around the neck"
+    if "belt" in d:
+        return f"({idx}) the {desc} fastened neatly around the waist"
+    if any(k in d for k in ("pocket square", "pin", "brooch")):
+        return f"({idx}) the {desc} placed neatly on the chest lapel"
+    return f"({idx}) the {desc} worn cleanly as a styling accessory"
 
 
 def _build_roll_call_prompt(
@@ -603,6 +695,8 @@ def _build_roll_call_prompt(
             clauses.append(f"({idx}) the {desc}")
         elif slot == "shoes":
             clauses.append(f"({idx}) the {desc} on both feet")
+        elif slot == "accessory":
+            clauses.append(_accessory_placement_clause(idx, desc))
         else:
             clauses.append(f"({idx}) the {desc}")
 
@@ -775,8 +869,8 @@ def generate_sdxl_tryon(
         raise RuntimeError("No valid garment images could be resolved for try-on.")
 
     resolved_items.sort(key=lambda x: x["prio"])
-    # Cap at 4 items for the 2x2 OOTD collage (prioritizing clothing + shoes over small accessories)
-    active_items = resolved_items[:4]
+    # Support up to 6 items in the weighted 2-row OOTD collage (clothing + shoes + up to 2 accessories)
+    active_items = resolved_items[:6]
 
     # Check repeat-outfit result cache (skipped if user explicitly asked for a fresh variation)
     result_cache_key: str | None = None
@@ -816,11 +910,15 @@ def generate_sdxl_tryon(
     with _load_lock:
         pipe = _load_firered_pipeline(hf_token=hf_token)
 
-    # Adaptive collage size: 512px in Fast Draft; 640px for 1-2 items or 768px for 3-4 items in High Quality
+    # Adaptive collage size: 512px in Fast Draft; 640px for 1-2 items, 768px for 3-4, 832px for 5-6 in High Quality
     if norm_quality == "fast":
         collage_size = TRYON_FAST_COLLAGE_SIZE
+    elif len(active_items) <= 2:
+        collage_size = min(TRYON_COLLAGE_SIZE, 640)
+    elif len(active_items) >= 5:
+        collage_size = max(TRYON_COLLAGE_SIZE, 832)
     else:
-        collage_size = min(TRYON_COLLAGE_SIZE, 640) if len(active_items) <= 2 else TRYON_COLLAGE_SIZE
+        collage_size = TRYON_COLLAGE_SIZE
 
     collage = _build_ootd_collage([it["image"] for it in active_items], hf_token=hf_token, canvas_size=collage_size)
     prompt = _build_roll_call_prompt(
@@ -844,19 +942,59 @@ def generate_sdxl_tryon(
     _emit("denoising", f"Starting outfit preview (step 0 of {steps})…", 26, 0, steps)
     t_stage2 = time.perf_counter()
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    if device == "cuda":
+        torch.cuda.empty_cache()
     gen = torch.Generator(device=device).manual_seed(seed_val)
 
-    with torch.inference_mode():
-        out_img: Image.Image = pipe(
-            image=[person_aligned, collage],
-            prompt=prompt,
-            width=w,
-            height=h,
-            num_inference_steps=steps,
-            true_cfg_scale=1.0,
-            generator=gen,
-            callback_on_step_end=_step_cb,
-        ).images[0]
+    try:
+        try:
+            with torch.inference_mode():
+                out_img: Image.Image = pipe(
+                    image=[person_aligned, collage],
+                    prompt=prompt,
+                    width=w,
+                    height=h,
+                    num_inference_steps=steps,
+                    true_cfg_scale=1.0,
+                    generator=gen,
+                    callback_on_step_end=_step_cb,
+                ).images[0]
+        except torch.cuda.OutOfMemoryError:
+            if norm_quality == "fast":
+                raise
+            print(
+                "[TryOn-v2] High-Quality VRAM spike hit CUDA OOM; flushing cache and retrying in Fast Draft mode...",
+                flush=True,
+            )
+            gc.collect()
+            torch.cuda.empty_cache()
+            norm_quality = "fast"
+            steps = TRYON_FAST_STEPS
+            w, h = _align_size_32(*base_person.size, target_pixels=TRYON_FAST_TARGET_PIXELS)
+            person_aligned = base_person.resize((w, h), Image.Resampling.LANCZOS)
+            collage_fast = collage.resize(
+                (TRYON_FAST_COLLAGE_SIZE, TRYON_FAST_COLLAGE_SIZE),
+                Image.Resampling.LANCZOS,
+            )
+            collage = collage_fast
+            result_cache_key = None
+            _emit("denoising", f"Low GPU memory — completing in Fast Draft (step 0 of {steps})…", 28, 0, steps)
+            gen_retry = torch.Generator(device=device).manual_seed(seed_val)
+            with torch.inference_mode():
+                out_img = pipe(
+                    image=[person_aligned, collage],
+                    prompt=prompt,
+                    width=w,
+                    height=h,
+                    num_inference_steps=steps,
+                    true_cfg_scale=1.0,
+                    generator=gen_retry,
+                    callback_on_step_end=_step_cb,
+                ).images[0]
+    finally:
+        gc.collect()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     stage2_ms = int((time.perf_counter() - t_stage2) * 1000)
 

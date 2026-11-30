@@ -303,6 +303,98 @@ export async function deleteProfileTryOnPhotoFromDb(userId: string): Promise<voi
   }
 }
 
+export type TryOnHistoryPiece = {
+  type: string
+  name: string
+  color: string
+  imageData?: string
+}
+
+export type TryOnHistoryItem = {
+  id: string
+  outfitLabel: string
+  subjectMode: string
+  qualityMode: "fast" | "quality"
+  items: TryOnHistoryPiece[]
+  imageUrl: string
+  createdAt: number
+}
+
+export async function fetchTryOnHistory(
+  userId: string,
+  limit = 36,
+): Promise<TryOnHistoryItem[]> {
+  try {
+    const resp = await fetch(
+      getApiUrl(
+        `/api/profile/${encodeURIComponent(userId)}/tryon-history?limit=${encodeURIComponent(String(limit))}`,
+      ),
+      {
+        method: "GET",
+        headers: { Accept: "application/json" },
+      },
+    )
+    if (!resp.ok) return []
+    const contentType = resp.headers.get("content-type") || ""
+    if (!contentType.includes("application/json")) return []
+    const data = (await resp.json().catch(() => ({}))) as {
+      items?: Array<{
+        id: string
+        outfitLabel?: string
+        subjectMode?: string
+        qualityMode?: string
+        items?: TryOnHistoryPiece[]
+        imageUrl?: string
+        imageDataUrl?: string
+        createdAt?: number
+      }>
+    }
+    if (!Array.isArray(data.items)) return []
+    return data.items
+      .map((entry) => {
+        const rawImg = entry.imageUrl || entry.imageDataUrl || ""
+        const resolvedUrl =
+          rawImg.startsWith("data:") || /^https?:\/\//i.test(rawImg)
+            ? rawImg
+            : rawImg
+              ? getApiUrl(rawImg)
+              : ""
+        return {
+          id: String(entry.id),
+          outfitLabel: String(entry.outfitLabel || "Studio Try-On"),
+          subjectMode: String(entry.subjectMode || "mannequin"),
+          qualityMode: (entry.qualityMode === "fast" ? "fast" : "quality") as "fast" | "quality",
+          items: Array.isArray(entry.items) ? entry.items : [],
+          imageUrl: resolvedUrl,
+          createdAt: Number(entry.createdAt) || Date.now(),
+        }
+      })
+      .filter((entry) => Boolean(entry.imageUrl))
+  } catch {
+    return []
+  }
+}
+
+export async function deleteTryOnHistoryItem(
+  userId: string,
+  entryId: string,
+): Promise<boolean> {
+  const resp = await fetch(
+    getApiUrl(
+      `/api/profile/${encodeURIComponent(userId)}/tryon-history/${encodeURIComponent(entryId)}`,
+    ),
+    {
+      method: "DELETE",
+      headers: { Accept: "application/json" },
+    },
+  )
+  if (!resp.ok) {
+    throw new Error(`Could not delete saved look (HTTP ${resp.status}).`)
+  }
+  const data = (await resp.json().catch(() => ({}))) as { deleted?: boolean }
+  return data.deleted !== false
+}
+
 export type TryOnJobResult = {
   imageUrl: string
   model?: string
@@ -379,16 +471,20 @@ export async function submitAndPollTryOnJob(
 
   try {
     const deadline = Date.now() + 8 * 60_000
+    let consecutiveTransientErrors = 0
+    const maxTransientErrors = 6
+
     while (Date.now() < deadline) {
       if (options.signal?.aborted) {
         throw new DOMException("Try-On cancelled", "AbortError")
       }
 
+      const waitMs = consecutiveTransientErrors > 0 ? 1000 + consecutiveTransientErrors * 400 : 750
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => {
           options.signal?.removeEventListener("abort", onAbort)
           resolve()
-        }, 350)
+        }, waitMs)
         const onAbort = () => {
           clearTimeout(timer)
           reject(new DOMException("Try-On cancelled", "AbortError"))
@@ -396,21 +492,44 @@ export async function submitAndPollTryOnJob(
         options.signal?.addEventListener("abort", onAbort, { once: true })
       })
 
-      const pollResp = await fetch(
-        getApiUrl(`/api/try-on/jobs/${encodeURIComponent(jobId)}`),
-        {
-          method: "GET",
-          headers: { Accept: "application/json" },
-          signal: options.signal,
-        },
-      )
+      let pollResp: Response
+      try {
+        pollResp = await fetch(
+          getApiUrl(`/api/try-on/jobs/${encodeURIComponent(jobId)}`),
+          {
+            method: "GET",
+            headers: { Accept: "application/json" },
+            signal: options.signal,
+          },
+        )
+      } catch (fetchErr) {
+        if (options.signal?.aborted || (fetchErr instanceof DOMException && fetchErr.name === "AbortError")) {
+          throw new DOMException("Try-On cancelled", "AbortError")
+        }
+        consecutiveTransientErrors += 1
+        if (consecutiveTransientErrors <= maxTransientErrors) {
+          continue
+        }
+        throw fetchErr
+      }
+
+      if (pollResp.status === 502 || pollResp.status === 503 || pollResp.status === 504) {
+        consecutiveTransientErrors += 1
+        if (consecutiveTransientErrors <= maxTransientErrors) {
+          continue
+        }
+      }
 
       const pollContentType = pollResp.headers.get("content-type") || ""
       if (!pollContentType.includes("application/json")) {
+        consecutiveTransientErrors += 1
+        if (consecutiveTransientErrors <= maxTransientErrors) {
+          continue
+        }
         throw new Error("Lost connection to the host PC while waiting for Try-On.")
       }
 
-      const job = (await pollResp.json().catch(() => ({}))) as {
+      const job = (await pollResp.json().catch(() => null)) as {
         jobId?: string
         status?: "queued" | "running" | "completed" | "failed"
         position?: number
@@ -422,9 +541,22 @@ export async function submitAndPollTryOnJob(
         runs?: number
         diagnostics?: TryOnDiagnostics
         error?: string
+      } | null
+
+      if (!job) {
+        consecutiveTransientErrors += 1
+        if (consecutiveTransientErrors <= maxTransientErrors) {
+          continue
+        }
+        throw new Error("Received an unreadable status update from the Try-On host.")
       }
 
+      consecutiveTransientErrors = 0
+
       if (!pollResp.ok) {
+        if (pollResp.status === 404) {
+          throw new Error("Try-On job was interrupted when the host server restarted. Please tap Try Again.")
+        }
         throw new Error(job.error || `Try-On job status failed (HTTP ${pollResp.status}).`)
       }
 

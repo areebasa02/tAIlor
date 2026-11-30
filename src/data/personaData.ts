@@ -408,7 +408,7 @@ export const PERSONA_WARDROBES: Record<PersonaId, WardrobeItem[]> = {
       imageData: "/wardrobe/black-canvas-platform-slip-ons.png",
       worn: 14,
       favorite: true,
-      material: "Washed Canvas & Cushioned Elastic Gore",
+      material: "Washed Canvas & Cushioned Elastic Gusset",
       storageLocation: "Entryway Shoe Rack",
       careInstructions: "Spot clean with damp cloth",
       status: "clean",

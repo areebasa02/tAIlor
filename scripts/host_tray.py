@@ -209,6 +209,7 @@ class HostController:
         self.queue_summary = ""
 
         self._cr_throttle: dict[str, tuple[float, int]] = {}
+        self._last_auto_restart: dict[str, float] = {}
         self._health_thread = threading.Thread(target=self._health_loop, daemon=True)
         self._health_thread.start()
 
@@ -429,24 +430,51 @@ class HostController:
             if not self.desired_running or self.stopping:
                 continue
 
-            # Check unexpected process exits
+            now_mono = time.monotonic()
+            # Check unexpected process exits & auto-recover after cooldown
             if self.gpu_proc and self.gpu_proc.poll() is not None and not self.external_gpu:
                 code = self.gpu_proc.returncode
                 self.gpu_proc = None
                 self.gpu_state = f"Exited ({code})"
                 self.emit("GPU", "ERROR", f"colab_server.py exited unexpectedly with code {code}.")
+                if now_mono - self._last_auto_restart.get("gpu", 0.0) >= 15.0 and not is_port_listening(self.gpu_port):
+                    self._last_auto_restart["gpu"] = now_mono
+                    self.gpu_state = "Restarting"
+                    self.gpu_proc = self._spawn_logged(
+                        "GPU",
+                        [self.python_exe, "-u", "colab_server.py"],
+                        {"PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8", "HF_HUB_DISABLE_XET": "1"},
+                    )
+                    self.emit("GPU", "WARN", "Auto-restarted colab_server.py after unexpected exit.")
 
             if self.api_proc and self.api_proc.poll() is not None and not self.external_api:
                 code = self.api_proc.returncode
                 self.api_proc = None
                 self.api_state = f"Exited ({code})"
                 self.emit("API", "ERROR", f"server/server.mjs exited unexpectedly with code {code}.")
+                if (
+                    self.node_exe
+                    and now_mono - self._last_auto_restart.get("api", 0.0) >= 6.0
+                    and not is_port_listening(self.api_port)
+                ):
+                    self._last_auto_restart["api"] = now_mono
+                    self.api_state = "Restarting"
+                    self.api_proc = self._spawn_logged("API", [self.node_exe, "server/server.mjs"])
+                    self.emit("API", "WARN", "Auto-restarted server/server.mjs after unexpected exit.")
 
             if self.tunnel_proc and self.tunnel_proc.poll() is not None:
                 code = self.tunnel_proc.returncode
                 self.tunnel_proc = None
                 self.tunnel_state = f"Exited ({code})"
                 self.emit("TUNNEL", "ERROR", f"Tailscale Funnel exited with code {code}.")
+                if self.tailscale_exe and now_mono - self._last_auto_restart.get("tunnel", 0.0) >= 8.0:
+                    self._last_auto_restart["tunnel"] = now_mono
+                    self.tunnel_state = "Restarting"
+                    self.tunnel_proc = self._spawn_logged(
+                        "TUNNEL",
+                        [self.tailscale_exe, "funnel", "--yes", str(self.api_port)],
+                    )
+                    self.emit("TUNNEL", "WARN", "Auto-restarted Tailscale Funnel after unexpected exit.")
 
             api_up = is_port_listening(self.api_port)
             tunnel_up = self.tunnel_proc is not None and self.tunnel_proc.poll() is None

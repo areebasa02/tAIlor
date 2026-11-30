@@ -53,6 +53,19 @@ db.exec(`
     ON user_memories (user_id, updated_at DESC);
 `)
 
+// Backward-compatible migrations for existing SQLite databases
+const historyCols = new Set(
+  db.prepare("PRAGMA table_info(tryon_history)").all().map((c) => String(c.name)),
+)
+if (!historyCols.has("items_json")) {
+  db.exec("ALTER TABLE tryon_history ADD COLUMN items_json TEXT")
+}
+if (!historyCols.has("quality_mode")) {
+  db.exec("ALTER TABLE tryon_history ADD COLUMN quality_mode TEXT DEFAULT 'quality'")
+}
+
+const MAX_HISTORY_PER_USER = 36
+
 function sanitizeId(raw) {
   return String(raw || "guest")
     .trim()
@@ -91,10 +104,19 @@ const stmtUpsertPhoto = db.prepare(`
 `)
 const stmtDeletePhoto = db.prepare("DELETE FROM user_tryon_photos WHERE user_id = ?")
 const stmtInsertHistory = db.prepare(
-  "INSERT INTO tryon_history (id, user_id, outfit_label, subject_mode, image_path, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+  "INSERT INTO tryon_history (id, user_id, outfit_label, subject_mode, image_path, items_json, quality_mode, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
 )
 const stmtListHistory = db.prepare(
-  "SELECT id, user_id, outfit_label, subject_mode, image_path, created_at FROM tryon_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+  "SELECT id, user_id, outfit_label, subject_mode, image_path, items_json, quality_mode, created_at FROM tryon_history WHERE user_id = ? ORDER BY created_at DESC LIMIT ?",
+)
+const stmtGetHistoryEntry = db.prepare(
+  "SELECT id, user_id, outfit_label, subject_mode, image_path, items_json, quality_mode, created_at FROM tryon_history WHERE id = ? AND user_id = ?",
+)
+const stmtDeleteHistoryEntry = db.prepare(
+  "DELETE FROM tryon_history WHERE id = ? AND user_id = ?",
+)
+const stmtOverflowHistory = db.prepare(
+  "SELECT id, image_path FROM tryon_history WHERE user_id = ? ORDER BY created_at DESC LIMIT -1 OFFSET ?",
 )
 const stmtCounts = db.prepare(
   "SELECT (SELECT COUNT(*) FROM user_tryon_photos) AS photos, (SELECT COUNT(*) FROM tryon_history) AS history, (SELECT COUNT(*) FROM user_memories) AS memories",
@@ -185,43 +207,132 @@ export function deleteProfileTryOnPhoto(userId) {
   return { deleted: Boolean(prev) }
 }
 
-export function recordTryOnHistory({ userId, outfitLabel, subjectMode, imageDataUrl }) {
+function sanitizeHistoryItems(rawItems) {
+  if (!Array.isArray(rawItems)) return []
+  return rawItems
+    .filter((item) => item && (typeof item.name === "string" || typeof item.description === "string"))
+    .slice(0, 6)
+    .map((item) => {
+      const name = String(item.name || item.description || "").trim().slice(0, 100)
+      const type = String(item.type || "Top").trim().slice(0, 32)
+      const color = typeof item.color === "string" ? item.color.trim().slice(0, 24) : "#888888"
+      const rawImg =
+        typeof item.imageData === "string"
+          ? item.imageData.trim()
+          : typeof item.imageUrl === "string"
+            ? item.imageUrl.trim()
+            : ""
+      // Persist only lightweight static asset paths (skip large inline data URLs)
+      const imageData = rawImg && !rawImg.startsWith("data:") && rawImg.length <= 240 ? rawImg : undefined
+      return {
+        type,
+        name,
+        color,
+        ...(imageData ? { imageData } : {}),
+      }
+    })
+    .filter((item) => item.name)
+}
+
+function parseHistoryItems(rawJson) {
+  if (typeof rawJson !== "string" || !rawJson.trim()) return []
+  try {
+    const parsed = JSON.parse(rawJson)
+    return Array.isArray(parsed) ? parsed : []
+  } catch {
+    return []
+  }
+}
+
+export function recordTryOnHistory({
+  userId,
+  outfitLabel,
+  subjectMode,
+  imageDataUrl,
+  items = [],
+  qualityMode = "quality",
+}) {
   try {
     const safeId = sanitizeId(userId)
     const { ext, buffer } = decodeDataUrl(imageDataUrl)
     const id = randomUUID()
     const filePath = join(historyDir, `${safeId}-${id.slice(0, 8)}.${ext}`)
     writeFileSync(filePath, buffer)
+    const cleanItems = sanitizeHistoryItems(items)
+    const cleanQuality = qualityMode === "fast" ? "fast" : "quality"
     stmtInsertHistory.run(
       id,
       safeId,
       String(outfitLabel || "Studio Try-On").slice(0, 120),
       String(subjectMode || "mannequin").slice(0, 32),
       filePath,
+      cleanItems.length > 0 ? JSON.stringify(cleanItems) : null,
+      cleanQuality,
       Date.now(),
     )
+    // Prune entries past rolling cap per user
+    const overflow = stmtOverflowHistory.all(safeId, MAX_HISTORY_PER_USER)
+    for (const stale of overflow) {
+      stmtDeleteHistoryEntry.run(stale.id, safeId)
+      if (stale.image_path && existsSync(stale.image_path)) {
+        try {
+          unlinkSync(stale.image_path)
+        } catch {
+          // Ignore stale file cleanup failure
+        }
+      }
+    }
     return id
   } catch {
     return null
   }
 }
 
-export function listTryOnHistory(userId, limit = 12) {
+export function listTryOnHistory(userId, limit = MAX_HISTORY_PER_USER) {
   const safeId = sanitizeId(userId)
-  const rows = stmtListHistory.all(safeId, Math.max(1, Math.min(24, Number(limit) || 12)))
+  const capped = Math.max(1, Math.min(MAX_HISTORY_PER_USER, Number(limit) || MAX_HISTORY_PER_USER))
+  const rows = stmtListHistory.all(safeId, capped)
   return rows
     .filter((r) => r.image_path && existsSync(r.image_path))
-    .map((r) => {
-      const ext = r.image_path.endsWith(".png") ? "image/png" : "image/jpeg"
-      const b64 = readFileSync(r.image_path).toString("base64")
-      return {
-        id: r.id,
-        outfitLabel: r.outfit_label,
-        subjectMode: r.subject_mode,
-        imageDataUrl: `data:${ext};base64,${b64}`,
-        createdAt: Number(r.created_at),
-      }
-    })
+    .map((r) => ({
+      id: String(r.id),
+      outfitLabel: String(r.outfit_label || "Studio Try-On"),
+      subjectMode: String(r.subject_mode || "mannequin"),
+      qualityMode: r.quality_mode === "fast" ? "fast" : "quality",
+      items: parseHistoryItems(r.items_json),
+      imageUrl: `/api/profile/${encodeURIComponent(safeId)}/tryon-history/${encodeURIComponent(String(r.id))}/image`,
+      createdAt: Number(r.created_at),
+    }))
+}
+
+export function getTryOnHistoryImage(userId, id) {
+  const safeId = sanitizeId(userId)
+  const row = stmtGetHistoryEntry.get(String(id || ""), safeId)
+  if (!row || !row.image_path || !existsSync(row.image_path)) {
+    return null
+  }
+  const lower = String(row.image_path).toLowerCase()
+  const mimeType = lower.endsWith(".png")
+    ? "image/png"
+    : lower.endsWith(".webp")
+      ? "image/webp"
+      : "image/jpeg"
+  return { filePath: String(row.image_path), mimeType }
+}
+
+export function deleteTryOnHistoryEntry(userId, id) {
+  const safeId = sanitizeId(userId)
+  const row = stmtGetHistoryEntry.get(String(id || ""), safeId)
+  if (!row) return { deleted: false }
+  stmtDeleteHistoryEntry.run(String(row.id), safeId)
+  if (row.image_path && existsSync(row.image_path)) {
+    try {
+      unlinkSync(row.image_path)
+    } catch {
+      // Ignore file removal error
+    }
+  }
+  return { deleted: true, id: String(row.id) }
 }
 
 const VALID_MEMORY_CATEGORIES = new Set([

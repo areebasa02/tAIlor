@@ -1,22 +1,33 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react"
-import { Square, Volume2 } from "lucide-react"
+import { ArrowLeftRight, Images, Plus, Sparkles, Square, Volume2 } from "lucide-react"
 import { AIErrorBanner } from "../components/AIComponents"
 import { AiHostNoticeBanner } from "../components/AiHostStatus"
 import { StepProgressBar } from "../components/StepProgressBar"
+import {
+  TryOnCompareModal,
+  TryOnLookInspectModal,
+  TryOnLookbookView,
+  TryOnRecentStrip,
+  type CompareLookCandidate,
+} from "../components/TryOnLookbook"
 import { useApp } from "../context/AppContext"
 import { getSampleGarmentImage } from "../data/personaData"
 import {
   deleteProfileTryOnPhotoFromDb,
+  deleteTryOnHistoryItem,
   fetchProfileTryOnPhoto,
+  fetchTryOnHistory,
   formatAiErrorMessage,
   saveProfileTryOnPhotoToDb,
   submitAndPollTryOnJob,
   type SavedProfileTryOnPhoto,
+  type TryOnHistoryItem,
   type TryOnLiveProgress,
 } from "../lib/aiHost"
 import {
@@ -87,6 +98,76 @@ function getMannequinImagePath(
   return `/mannequins/${body}_${pose}.png`
 }
 
+async function normalizeTryOnPhotoFile(file: File, maxSide = 1536): Promise<string> {
+  const isHeic =
+    /\.hei[cf]$/i.test(file.name || "") || /^image\/hei[cf]$/i.test(file.type || "")
+
+  let drawable: ImageBitmap | HTMLImageElement | null = null
+  let srcW = 0
+  let srcH = 0
+  let objectUrl: string | null = null
+
+  try {
+    if (typeof createImageBitmap === "function") {
+      try {
+        const bmp = await createImageBitmap(file, { imageOrientation: "from-image" })
+        drawable = bmp
+        srcW = bmp.width
+        srcH = bmp.height
+      } catch {
+        // Fall through to HTMLImageElement loader
+      }
+    }
+
+    if (!drawable) {
+      objectUrl = URL.createObjectURL(file)
+      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+        const el = new Image()
+        el.onload = () => resolve(el)
+        el.onerror = () =>
+          reject(
+            new Error(
+              isHeic
+                ? "HEIC photos aren't supported in this browser. Please pick a JPG or PNG photo."
+                : "Could not decode that image file. Please try a JPG or PNG photo.",
+            ),
+          )
+        el.src = objectUrl!
+      })
+      drawable = img
+      srcW = img.naturalWidth || img.width
+      srcH = img.naturalHeight || img.height
+    }
+
+    if (srcW < 32 || srcH < 32) {
+      throw new Error("Photo is too small. Please choose a clear full-body photo.")
+    }
+
+    const scale = Math.min(1, maxSide / Math.max(srcW, srcH))
+    const outW = Math.max(1, Math.round(srcW * scale))
+    const outH = Math.max(1, Math.round(srcH * scale))
+
+    const canvas = document.createElement("canvas")
+    canvas.width = outW
+    canvas.height = outH
+    const ctx = canvas.getContext("2d")
+    if (!ctx) {
+      throw new Error("Browser canvas is unavailable.")
+    }
+    ctx.fillStyle = "#F2F2F2"
+    ctx.fillRect(0, 0, outW, outH)
+    ctx.drawImage(drawable, 0, 0, outW, outH)
+    return canvas.toDataURL("image/jpeg", 0.9)
+  } finally {
+    if (drawable && "close" in drawable && typeof drawable.close === "function") {
+      drawable.close()
+    }
+    if (objectUrl) {
+      URL.revokeObjectURL(objectUrl)
+    }
+  }
+}
+
 function getPieceEmoji(
   typeOrCat: string,
   fallback = "👕",
@@ -98,6 +179,12 @@ function getPieceEmoji(
 function normalizeSlotType(category: string, itemName = ""): TryOnSlot {
   return normalizeGarmentSlot(category, itemName)
 }
+
+function getLayerItemKey(item: { type: string; name: string }): string {
+  return `${normalizeSlotType(item.type, item.name)}::${item.name.trim().toLowerCase()}`
+}
+
+const MAX_TRYON_ACCESSORIES = 2
 
 function outfitUsesFullBody(outfit?: FavoriteOutfit | null): boolean {
   return Boolean(
@@ -270,14 +357,17 @@ export default function TryOnTab() {
     () => favoriteOutfits.length === 0,
   )
   const [swapSlot, setSwapSlot] = useState<BuilderSlot | null>(null)
-  const [activeLayers, setActiveLayers] = useState<Record<BuilderSlot, boolean>>({
-    Top: true,
-    Bottom: true,
-    "Full Body": true,
-    Outerwear: true,
-    Shoes: true,
-    Accessory: true,
-  })
+  const [hiddenLayerKeys, setHiddenLayerKeys] = useState<Record<string, boolean>>({})
+
+  const [studioView, setStudioView] = useState<"studio" | "lookbook">("studio")
+  const [history, setHistory] = useState<TryOnHistoryItem[]>([])
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const [inspectedLook, setInspectedLook] = useState<TryOnHistoryItem | null>(null)
+  const [deletingLook, setDeletingLook] = useState(false)
+  const [comparePair, setComparePair] = useState<{
+    lookA: CompareLookCandidate
+    lookB: CompareLookCandidate
+  } | null>(null)
 
   const [step, setStep] = useState<ScreenStep>(() =>
     activeTryOnOutfit ? "subject" : "outfit",
@@ -317,17 +407,36 @@ export default function TryOnTab() {
     }
   }, [])
 
-  // Load saved photo for active user; default to "My Photo" when saved, else keep "My Photo" ready to upload
+  const refreshHistory = useCallback(async () => {
+    setHistoryLoading(true)
+    try {
+      const items = await fetchTryOnHistory(user.id, 36)
+      setHistory(items)
+    } finally {
+      setHistoryLoading(false)
+    }
+  }, [user.id])
+
+  // Load saved photo & Lookbook history for active user
   useEffect(() => {
     let active = true
     setSavedProfilePhoto(null)
     setSessionPhotoUrl(null)
+    setHistory([])
+    setInspectedLook(null)
+    setComparePair(null)
     void fetchProfileTryOnPhoto(user.id).then((photo) => {
       if (!active) return
       setSavedProfilePhoto(photo)
       if (photo) {
         setSubjectChoice("picture")
       }
+    })
+    setHistoryLoading(true)
+    void fetchTryOnHistory(user.id, 36).then((items) => {
+      if (!active) return
+      setHistory(items)
+      setHistoryLoading(false)
     })
     return () => {
       active = false
@@ -342,19 +451,13 @@ export default function TryOnTab() {
     setBuilderOpen(false)
     setGeneratedImage(null)
     setBeforeImage(null)
+    setStudioView("studio")
     setStep("subject")
     setActiveTryOnOutfit(null)
   }, [activeTryOnOutfit, setActiveTryOnOutfit])
 
   useEffect(() => {
-    setActiveLayers({
-      Top: true,
-      Bottom: true,
-      "Full Body": true,
-      Outerwear: true,
-      Shoes: true,
-      Accessory: true,
-    })
+    setHiddenLayerKeys({})
   }, [selectedOutfit.id, selectedOutfit.label])
 
   useEffect(() => {
@@ -373,12 +476,7 @@ export default function TryOnTab() {
 
     setPhotoBusy(true)
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader()
-        reader.onload = () => resolve(String(reader.result || ""))
-        reader.onerror = () => reject(new Error("Could not read that image."))
-        reader.readAsDataURL(file)
-      })
+      const dataUrl = await normalizeTryOnPhotoFile(file)
 
       if (rememberPhoto) {
         try {
@@ -592,15 +690,43 @@ export default function TryOnTab() {
       setBuilderMode("separates")
     }
     setSelectedOutfit((prev) => {
-      const conflicts = (item: FavoriteOutfitItem) => {
-        const s = normalizeSlotType(item.type, item.name)
-        if (s === slot) return true
-        if (slot === "Full Body") return s === "Top" || s === "Bottom"
-        if (slot === "Top" || slot === "Bottom") return s === "Full Body"
-        return false
+      let nextItems: FavoriteOutfitItem[]
+      if (slot === "Accessory") {
+        const normName = w.name.trim().toLowerCase()
+        const alreadyIncluded = prev.items.some(
+          (i) =>
+            normalizeSlotType(i.type, i.name) === "Accessory" &&
+            i.name.trim().toLowerCase() === normName,
+        )
+        if (alreadyIncluded) {
+          nextItems = prev.items.filter(
+            (i) =>
+              !(
+                normalizeSlotType(i.type, i.name) === "Accessory" &&
+                i.name.trim().toLowerCase() === normName
+              ),
+          )
+        } else {
+          const nonAccessories = prev.items.filter(
+            (i) => normalizeSlotType(i.type, i.name) !== "Accessory",
+          )
+          const existingAccessories = prev.items.filter(
+            (i) => normalizeSlotType(i.type, i.name) === "Accessory",
+          )
+          const nextAccessories = [...existingAccessories, piece].slice(-MAX_TRYON_ACCESSORIES)
+          nextItems = [...nonAccessories, ...nextAccessories]
+        }
+      } else {
+        const conflicts = (item: FavoriteOutfitItem) => {
+          const s = normalizeSlotType(item.type, item.name)
+          if (s === slot) return true
+          if (slot === "Full Body") return s === "Top" || s === "Bottom"
+          if (slot === "Top" || slot === "Bottom") return s === "Full Body"
+          return false
+        }
+        const filtered = prev.items.filter((i) => !conflicts(i))
+        nextItems = [...filtered, piece]
       }
-      const filtered = prev.items.filter((i) => !conflicts(i))
-      const nextItems = [...filtered, piece]
       const fullBody = nextItems.find(
         (i) => normalizeSlotType(i.type, i.name) === "Full Body",
       )
@@ -630,7 +756,9 @@ export default function TryOnTab() {
         colors: nextItems.map((i) => i.color).slice(0, 3),
       }
     })
-    setSwapSlot(null)
+    if (slot !== "Accessory") {
+      setSwapSlot(null)
+    }
   }
 
   const handleRemoveSlot = (slot: "Outerwear" | "Shoes" | "Accessory") => {
@@ -646,11 +774,148 @@ export default function TryOnTab() {
     })
   }
 
-  const toggleLayer = (slot: BuilderSlot) => {
-    setActiveLayers((prev) => ({
+  const handleRemoveAccessory = (itemName: string) => {
+    const target = itemName.trim().toLowerCase()
+    setSelectedOutfit((prev) => {
+      const nextItems = prev.items.filter(
+        (i) =>
+          !(
+            normalizeSlotType(i.type, i.name) === "Accessory" &&
+            i.name.trim().toLowerCase() === target
+          ),
+      )
+      return {
+        ...prev,
+        items: nextItems,
+        colors: nextItems.map((i) => i.color).slice(0, 3),
+      }
+    })
+  }
+
+  const toggleLayerItem = (item: FavoriteOutfitItem) => {
+    const key = getLayerItemKey(item)
+    setHiddenLayerKeys((prev) => ({
       ...prev,
-      [slot]: prev[slot] === false,
+      [key]: !prev[key],
     }))
+  }
+
+  const handleDeleteHistoryItem = async (look: TryOnHistoryItem) => {
+    setDeletingLook(true)
+    try {
+      await deleteTryOnHistoryItem(user.id, look.id)
+      setHistory((prev) => prev.filter((item) => item.id !== look.id))
+      setInspectedLook(null)
+      setComparePair((prev) =>
+        prev && (prev.lookA.id === look.id || prev.lookB.id === look.id) ? null : prev,
+      )
+      showToast("Removed from Lookbook", `"${look.outfitLabel}" was deleted.`, "info")
+    } catch (err) {
+      showToast(
+        "Couldn't Delete Preview",
+        err instanceof Error ? err.message : "Please try again.",
+        "warning",
+      )
+    } finally {
+      setDeletingLook(false)
+    }
+  }
+
+  const handleWearLookCandidate = (look: CompareLookCandidate) => {
+    const itemNames =
+      look.items.length > 0 ? look.items.map((i) => i.name) : [look.outfitLabel]
+    logOutfitWorn({
+      label: look.outfitLabel,
+      items: itemNames,
+      color: look.items[0]?.color || "#CE005A",
+      direction: "Virtual Try-On",
+    })
+    setInspectedLook(null)
+    setComparePair(null)
+    showToast(
+      "Outfit Logged!",
+      `"${look.outfitLabel}" saved to today's wear history.`,
+      "success",
+    )
+  }
+
+  const handleReloadHistoryLook = (look: TryOnHistoryItem) => {
+    if (look.items.length === 0) return
+    const reconstructed: FavoriteOutfitItem[] = look.items.map((piece) => {
+      const match = wardrobe.find(
+        (w) => w.name.trim().toLowerCase() === piece.name.trim().toLowerCase(),
+      )
+      const slot = normalizeSlotType(piece.type, piece.name)
+      return {
+        type: slot,
+        name: match?.name || piece.name,
+        color: match?.color || piece.color || "#888888",
+        emoji: getPieceEmoji(match?.category || slot, "👕", piece.name),
+        imageData:
+          match?.imageData ||
+          piece.imageData ||
+          getSampleGarmentImage(piece.name, slot),
+        wardrobeItemId: match?.id,
+      }
+    })
+    const nextOutfit: FavoriteOutfit = {
+      id: `lookbook-${look.id}`,
+      label: look.outfitLabel,
+      tagline: `Loaded from Lookbook · ${reconstructed.length} pieces`,
+      colors: reconstructed.map((i) => i.color).slice(0, 3),
+      items: reconstructed,
+    }
+    setSelectedOutfit(nextOutfit)
+    setBuilderMode(outfitUsesFullBody(nextOutfit) ? "full_body" : "separates")
+    setBuilderOpen(true)
+    setInspectedLook(null)
+    setStudioView("studio")
+    setStep("outfit")
+    showToast("Outfit Loaded", `"${look.outfitLabel}" is ready to tweak or re-try.`, "success")
+  }
+
+  const handleStartCompareFromLook = (look: TryOnHistoryItem) => {
+    const other = history.find((h) => h.id !== look.id)
+    if (!other) {
+      showToast("Need Another Look", "Generate one more preview to compare side-by-side.", "info")
+      return
+    }
+    setInspectedLook(null)
+    setComparePair({ lookA: look, lookB: other })
+  }
+
+  const handleOpenCompareFromPreview = () => {
+    if (!generatedImage) return
+    const activeItems = selectedOutfit.items
+      .filter((item) => !hiddenLayerKeys[getLayerItemKey(item)])
+      .map((item) => ({
+        type: normalizeSlotType(item.type, item.name),
+        name: item.name,
+        color: item.color,
+        imageData: item.imageData,
+      }))
+    const currentCandidate: CompareLookCandidate = {
+      id: "__current_preview__",
+      outfitLabel: selectedOutfit.label,
+      imageUrl: generatedImage,
+      subjectMode: subjectChoice === "picture" ? "human" : "mannequin",
+      qualityMode: lastResultMeta?.qualityMode || qualityMode,
+      items: activeItems,
+      createdAt: Date.now(),
+      isCurrentPreview: true,
+    }
+    // Prefer the most recent look that isn't an identical just-saved copy of this preview
+    const partner =
+      history.find(
+        (h) =>
+          h.outfitLabel !== selectedOutfit.label ||
+          Math.abs(Date.now() - h.createdAt) > 10_000,
+      ) || history[0]
+    if (!partner) {
+      showToast("No Earlier Preview", "Generate one more outfit to compare side-by-side.", "info")
+      return
+    }
+    setComparePair({ lookA: currentCandidate, lookB: partner })
   }
 
   const isCurrentFavorited = favoriteOutfits.some(
@@ -684,7 +949,7 @@ export default function TryOnTab() {
           slot === "Shoes" ||
           slot === "Accessory"
         if (!isSupported) return false
-        return activeLayers[slot as BuilderSlot] !== false
+        return !hiddenLayerKeys[getLayerItemKey(item)]
       })
       .sort((a, b) => {
         const rank = (t: string, n: string) => {
@@ -810,6 +1075,9 @@ export default function TryOnTab() {
       })
       setResultView("after")
       setStep("preview")
+      if (!result.diagnostics?.cached) {
+        void refreshHistory()
+      }
     } catch (error) {
       if (error instanceof DOMException && error.name === "AbortError") {
         return
@@ -898,6 +1166,10 @@ export default function TryOnTab() {
       (i) => normalizeSlotType(i.type, i.name) === slot,
     )
 
+  const selectedAccessories = selectedOutfit.items.filter(
+    (i) => normalizeSlotType(i.type, i.name) === "Accessory",
+  )
+
   const tryOnStepIndex =
     step === "outfit" ? 0 : step === "subject" ? 1 : 2
 
@@ -938,29 +1210,95 @@ export default function TryOnTab() {
           )}
         </div>
 
-        <StepProgressBar
-          ariaLabel="Virtual Try-On progress"
-          activeIndex={tryOnStepIndex}
-          steps={[
-            {
-              id: "outfit",
-              label: "Outfit",
-              onClick: () => setStep("outfit"),
-            },
-            {
-              id: "subject",
-              label: "Model",
-              onClick: () => setStep("subject"),
-            },
-            { id: "preview", label: "Preview" },
-          ]}
-        />
+        {/* Studio vs Lookbook Switcher */}
+        <div
+          role="tablist"
+          aria-label="Try-On views"
+          className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-muted border border-border"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioView === "studio"}
+            onClick={() => setStudioView("studio")}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              studioView === "studio"
+                ? "bg-card text-foreground border border-pink shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Sparkles className="w-3.5 h-3.5 text-pink" />
+            <span>Studio</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={studioView === "lookbook"}
+            onClick={() => {
+              setStudioView("lookbook")
+              void refreshHistory()
+            }}
+            className={`min-h-[38px] px-3 py-1.5 rounded-xl text-xs font-black inline-flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+              studioView === "lookbook"
+                ? "bg-card text-foreground border border-turquoise shadow-xs"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+          >
+            <Images className="w-3.5 h-3.5 text-turquoise" />
+            <span>Lookbook</span>
+            {history.length > 0 && (
+              <span className="px-1.5 py-0.5 rounded-full text-[10px] font-black bg-pink/15 text-pink leading-none">
+                {history.length}
+              </span>
+            )}
+          </button>
+        </div>
+
+        {studioView === "studio" && (
+          <StepProgressBar
+            ariaLabel="Virtual Try-On progress"
+            activeIndex={tryOnStepIndex}
+            steps={[
+              {
+                id: "outfit",
+                label: "Outfit",
+                onClick: () => setStep("outfit"),
+              },
+              {
+                id: "subject",
+                label: "Model",
+                onClick: () => setStep("subject"),
+              },
+              { id: "preview", label: "Preview" },
+            ]}
+          />
+        )}
       </div>
 
       <AiHostNoticeBanner featureName="Virtual Try-On" />
 
+      {studioView === "lookbook" && (
+        <TryOnLookbookView
+          history={history}
+          loading={historyLoading}
+          onRefresh={() => void refreshHistory()}
+          onInspectLook={(entry) => setInspectedLook(entry)}
+          onComparePair={(lookA, lookB) => setComparePair({ lookA, lookB })}
+          onBackToStudio={() => {
+            setStudioView("studio")
+            setStep("outfit")
+          }}
+        />
+      )}
+
       {/* STEP 1: Choose or Mix an Outfit */}
-      {step === "outfit" && (
+      {studioView === "studio" && step === "outfit" && (
+        <div className="space-y-3">
+        <TryOnRecentStrip
+          history={history}
+          onSelectLook={(entry) => setInspectedLook(entry)}
+          onOpenLookbook={() => setStudioView("lookbook")}
+        />
         <div className="lumina-card rounded-[20px] p-4 space-y-3.5">
           <div className="flex items-start justify-between gap-2">
             <div>
@@ -1116,30 +1454,22 @@ export default function TryOnTab() {
               {/* Garment Slots */}
               <div className="grid grid-cols-2 gap-2">
                 {(builderMode === "full_body"
-                  ? (["Full Body", "Outerwear", "Shoes", "Accessory"] as const)
-                  : (["Top", "Bottom", "Outerwear", "Shoes", "Accessory"] as const)
+                  ? (["Full Body", "Outerwear", "Shoes"] as const)
+                  : (["Top", "Bottom", "Outerwear", "Shoes"] as const)
                 ).map((slot) => {
                   const item = getSlotItem(slot)
-                  const isOptional =
-                    slot === "Outerwear" ||
-                    slot === "Shoes" ||
-                    slot === "Accessory"
+                  const isOptional = slot === "Outerwear" || slot === "Shoes"
                   const slotLabel =
                     slot === "Full Body"
                       ? "Dress / Jumpsuit"
                       : slot === "Outerwear"
                         ? "Jacket / Coat"
-                        : slot === "Accessory"
-                          ? "Bag / Accessory"
-                          : slot
+                        : slot
                   return (
                     <div
                       key={slot}
                       className={`flex items-center justify-between gap-1.5 px-2.5 py-2 rounded-xl bg-muted border border-border min-w-0 ${
-                        slot === "Full Body" ||
-                        (builderMode === "separates" && slot === "Accessory")
-                          ? "col-span-2"
-                          : ""
+                        slot === "Full Body" ? "col-span-2" : ""
                       }`}
                     >
                       <button
@@ -1188,6 +1518,67 @@ export default function TryOnTab() {
                     </div>
                   )
                 })}
+
+                {/* Multi-Accessory Slot (up to 2 accessories, e.g., Choker + Bag) */}
+                <div className="col-span-2 px-2.5 py-2 rounded-xl bg-muted border border-border space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[10px] font-extrabold uppercase tracking-wider text-muted-foreground">
+                      Accessories ({selectedAccessories.length}/{MAX_TRYON_ACCESSORIES})
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setSwapSlot("Accessory")}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[11px] font-extrabold bg-card text-foreground border border-border hover:border-turquoise cursor-pointer"
+                    >
+                      <Plus className="w-3 h-3 text-turquoise" />
+                      <span>
+                        {selectedAccessories.length >= MAX_TRYON_ACCESSORIES
+                          ? "Change"
+                          : "Add Accessory"}
+                      </span>
+                    </button>
+                  </div>
+
+                  {selectedAccessories.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSwapSlot("Accessory")}
+                      className="w-full text-left text-xs font-bold text-muted-foreground hover:text-foreground cursor-pointer"
+                    >
+                      Add up to 2 accessories (choker, bag, watch, sunglasses)…
+                    </button>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {selectedAccessories.map((acc) => (
+                        <div
+                          key={acc.name}
+                          className="inline-flex items-center gap-1.5 pl-1.5 pr-1 py-1 rounded-xl bg-card border border-border text-xs font-bold text-foreground max-w-full"
+                        >
+                          {acc.imageData ? (
+                            <img
+                              src={acc.imageData}
+                              alt={acc.name}
+                              className="w-5 h-5 rounded-md object-contain bg-muted shrink-0"
+                            />
+                          ) : (
+                            <span aria-hidden="true" className="text-xs shrink-0">
+                              {getPieceEmoji("Accessory", "💍", acc.name)}
+                            </span>
+                          )}
+                          <span className="truncate max-w-[175px]">{acc.name}</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveAccessory(acc.name)}
+                            aria-label={`Remove ${acc.name}`}
+                            className="text-[11px] font-bold text-muted-foreground hover:text-red px-1 cursor-pointer"
+                          >
+                            ✕
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
 
               <div className="grid grid-cols-[1fr_auto] gap-2 pt-1">
@@ -1214,10 +1605,11 @@ export default function TryOnTab() {
             </div>
           )}
         </div>
+        </div>
       )}
 
       {/* STEP 2: Choose Who's Wearing It (My Photo or Mannequin) */}
-      {step === "subject" && (
+      {studioView === "studio" && step === "subject" && (
         <div className="space-y-3">
           {/* Active Outfit Summary Bar */}
           <div className="rounded-2xl px-3.5 py-2.5 border-2 border-border bg-card space-y-2 shadow-sm">
@@ -1293,21 +1685,23 @@ export default function TryOnTab() {
                 </span>
                 {selectedOutfit.items.map((item) => {
                   const slot = normalizeSlotType(item.type, item.name) as BuilderSlot
-                  const isOn = activeLayers[slot] !== false
+                  const isOn = !hiddenLayerKeys[getLayerItemKey(item)]
                   const shortLabel =
                     slot === "Full Body"
                       ? "Dress"
                       : slot === "Outerwear"
                         ? "Jacket"
                         : slot === "Accessory"
-                          ? "Accessory"
+                          ? item.name.length > 18
+                            ? `${item.name.slice(0, 17)}…`
+                            : item.name
                           : slot
                   return (
                     <button
-                      key={`${slot}-${item.name}`}
+                      key={getLayerItemKey(item)}
                       type="button"
                       aria-pressed={isOn}
-                      onClick={() => toggleLayer(slot)}
+                      onClick={() => toggleLayerItem(item)}
                       className={`min-h-[28px] px-2.5 py-0.5 rounded-xl text-[11px] font-extrabold inline-flex items-center gap-1.5 border transition-all cursor-pointer ${
                         isOn
                           ? "bg-turquoise/15 text-foreground border-turquoise shadow-2xs"
@@ -1610,7 +2004,7 @@ export default function TryOnTab() {
       )}
 
       {/* PROCESSING SCREEN — Plain-English Friendly Progress */}
-      {step === "processing" && (() => {
+      {studioView === "studio" && step === "processing" && (() => {
         const phase = liveProgress?.phase || "queued"
         const pct = Math.max(5, Math.min(100, liveProgress?.percent ?? 8))
         const order = ["queued", "validating", "subject", "collage", "denoising", "finalizing", "completed"]
@@ -1738,38 +2132,50 @@ export default function TryOnTab() {
       })()}
 
       {/* RESULT SCREEN — Clean Consumer Preview */}
-      {step === "preview" && (
+      {studioView === "studio" && step === "preview" && (
         <div className="space-y-3">
           <div className="flex items-center justify-between gap-2 flex-wrap">
             <h2 className="text-base font-black text-foreground">
               Your Look is Ready
             </h2>
-            <div
-              role="tablist"
-              aria-label="Preview view"
-              className="flex gap-1 p-1 rounded-xl bg-muted border border-border"
-            >
-              {(
-                [
-                  { id: "after", label: "After" },
-                  { id: "compare", label: "Before & After" },
-                ] as const
-              ).map((mode) => (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <div
+                role="tablist"
+                aria-label="Preview view"
+                className="flex gap-1 p-1 rounded-xl bg-muted border border-border"
+              >
+                {(
+                  [
+                    { id: "after", label: "After" },
+                    { id: "compare", label: "Before & After" },
+                  ] as const
+                ).map((mode) => (
+                  <button
+                    key={mode.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={resultView === mode.id}
+                    onClick={() => setResultView(mode.id)}
+                    className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
+                      resultView === mode.id
+                        ? "bg-card text-foreground border border-pink shadow-xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    {mode.label}
+                  </button>
+                ))}
+              </div>
+              {history.length > 0 && (
                 <button
-                  key={mode.id}
                   type="button"
-                  role="tab"
-                  aria-selected={resultView === mode.id}
-                  onClick={() => setResultView(mode.id)}
-                  className={`px-3 py-1 rounded-lg text-xs font-extrabold transition-all cursor-pointer ${
-                    resultView === mode.id
-                      ? "bg-card text-foreground border border-pink shadow-xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+                  onClick={handleOpenCompareFromPreview}
+                  className="min-h-[32px] px-2.5 py-1 rounded-xl text-xs font-extrabold border-2 border-turquoise/50 bg-turquoise/12 text-foreground hover:border-turquoise inline-flex items-center gap-1 cursor-pointer"
                 >
-                  {mode.label}
+                  <ArrowLeftRight className="w-3.5 h-3.5 text-turquoise" />
+                  <span>Compare</span>
                 </button>
-              ))}
+              )}
             </div>
           </div>
 
@@ -1866,7 +2272,7 @@ export default function TryOnTab() {
       )}
 
       {/* ERROR RECOVERY SCREEN */}
-      {step === "error" && (
+      {studioView === "studio" && step === "error" && (
         <div className="space-y-4 max-w-lg mx-auto">
           <AIErrorBanner
             title="Couldn't Create Preview"
@@ -1903,12 +2309,19 @@ export default function TryOnTab() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
-              <h2
-                id="tryon-slot-picker-title"
-                className="text-sm font-black text-foreground"
-              >
-                Choose {swapSlot === "Full Body" ? "Dress / Jumpsuit" : swapSlot === "Outerwear" ? "Jacket / Coat" : swapSlot}
-              </h2>
+              <div>
+                <h2
+                  id="tryon-slot-picker-title"
+                  className="text-sm font-black text-foreground"
+                >
+                  Choose {swapSlot === "Full Body" ? "Dress / Jumpsuit" : swapSlot === "Outerwear" ? "Jacket / Coat" : swapSlot === "Accessory" ? `Accessories (${selectedAccessories.length}/${MAX_TRYON_ACCESSORIES})` : swapSlot}
+                </h2>
+                {swapSlot === "Accessory" && (
+                  <p className="text-[11px] font-medium text-muted-foreground">
+                    Tap to add or remove up to {MAX_TRYON_ACCESSORIES} accessories.
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => setSwapSlot(null)}
@@ -1937,46 +2350,96 @@ export default function TryOnTab() {
                   </button>
                 </div>
               ) : (
-                swapPool.map((w) => (
-                  <button
-                    key={w.id}
-                    type="button"
-                    onClick={() => handleSwapSlotItem(swapSlot, w)}
-                    className="w-full min-h-[48px] p-2.5 rounded-xl flex items-center gap-3 border border-border bg-muted text-left hover:border-turquoise transition-colors cursor-pointer"
-                  >
-                    {w.imageData ? (
-                      <img
-                        src={w.imageData}
-                        alt={w.name}
-                        className="w-9 h-9 rounded-lg object-contain bg-card border border-border shrink-0"
-                      />
-                    ) : (
-                      <div
-                        aria-hidden="true"
-                        className="w-9 h-9 rounded-lg flex items-center justify-center border border-border text-base shrink-0"
-                        style={{ background: `${w.color}28` }}
-                      >
-                        {getPieceEmoji(w.category, "👕", w.name)}
+                swapPool.map((w) => {
+                  const isPickedAccessory =
+                    swapSlot === "Accessory" &&
+                    selectedAccessories.some(
+                      (a) => a.name.trim().toLowerCase() === w.name.trim().toLowerCase(),
+                    )
+                  return (
+                    <button
+                      key={w.id}
+                      type="button"
+                      onClick={() => handleSwapSlotItem(swapSlot, w)}
+                      className={`w-full min-h-[48px] p-2.5 rounded-xl flex items-center gap-3 border text-left transition-colors cursor-pointer ${
+                        isPickedAccessory
+                          ? "border-pink bg-pink/10"
+                          : "border-border bg-muted hover:border-turquoise"
+                      }`}
+                    >
+                      {w.imageData ? (
+                        <img
+                          src={w.imageData}
+                          alt={w.name}
+                          className="w-9 h-9 rounded-lg object-contain bg-card border border-border shrink-0"
+                        />
+                      ) : (
+                        <div
+                          aria-hidden="true"
+                          className="w-9 h-9 rounded-lg flex items-center justify-center border border-border text-base shrink-0"
+                          style={{ background: `${w.color}28` }}
+                        >
+                          {getPieceEmoji(w.category, "👕", w.name)}
+                        </div>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <p className="text-xs font-bold truncate text-foreground">
+                          {w.name}
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">
+                          {w.colorName} {w.status && w.status !== "clean" ? `· ${w.status}` : ""}
+                        </p>
                       </div>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-bold truncate text-foreground">
-                        {w.name}
-                      </p>
-                      <p className="text-[10px] text-muted-foreground">
-                        {w.colorName} {w.status && w.status !== "clean" ? `· ${w.status}` : ""}
-                      </p>
-                    </div>
-                    <span className="text-xs font-extrabold text-turquoise">
-                      Pick →
-                    </span>
-                  </button>
-                ))
+                      <span
+                        className={`text-xs font-extrabold shrink-0 ${
+                          isPickedAccessory ? "text-pink" : "text-turquoise"
+                        }`}
+                      >
+                        {isPickedAccessory ? "✓ Added" : "Pick →"}
+                      </span>
+                    </button>
+                  )
+                })
               )}
             </div>
+
+            {swapSlot === "Accessory" && (
+              <button
+                type="button"
+                onClick={() => setSwapSlot(null)}
+                className="w-full min-h-[40px] py-2 rounded-xl text-xs font-black bg-pink text-white cursor-pointer"
+              >
+                Done
+              </button>
+            )}
           </div>
         </div>
       )}
+
+      {/* LOOKBOOK INSPECT MODAL */}
+      <TryOnLookInspectModal
+        look={inspectedLook}
+        wardrobe={wardrobe}
+        canCompare={history.length >= 2}
+        deleting={deletingLook}
+        onClose={() => setInspectedLook(null)}
+        onWearLook={handleWearLookCandidate}
+        onReloadOutfit={handleReloadHistoryLook}
+        onStartCompare={handleStartCompareFromLook}
+        onDelete={(look) => void handleDeleteHistoryItem(look)}
+      />
+
+      {/* SIDE-BY-SIDE COMPARE MODAL */}
+      <TryOnCompareModal
+        lookA={comparePair?.lookA ?? null}
+        lookB={comparePair?.lookB ?? null}
+        allLooks={history}
+        onSelectLookB={(nextB) =>
+          setComparePair((prev) => (prev ? { ...prev, lookB: nextB } : null))
+        }
+        onWearWinner={handleWearLookCandidate}
+        onClose={() => setComparePair(null)}
+      />
     </div>
   )
 }
