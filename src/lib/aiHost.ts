@@ -87,13 +87,14 @@ export function getApiBaseUrl(): string {
 }
 
 export function getApiDisplayHost(): string {
-  const base = getApiBaseUrl()
-  if (!base) return "Local Dev Proxy (/api)"
-  try {
-    return new URL(base).host
-  } catch {
-    return base
-  }
+  return ""
+}
+
+function stripUrlsAndHosts(message: string): string {
+  return message
+    .replace(/https?:\/\/[^\s)"']+/gi, "AI host")
+    .replace(/\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.ts\.net(?::\d+)?\b/gi, "AI host")
+    .replace(/\b(?:localhost|127\.0\.0\.1)(?::\d+)?\b/gi, "local host")
 }
 
 export function getApiUrl(path: string): string {
@@ -103,7 +104,8 @@ export function getApiUrl(path: string): string {
 }
 
 export function formatAiErrorMessage(error: unknown, fallback: string): string {
-  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  const rawInput = error instanceof Error ? error.message : typeof error === "string" ? error : ""
+  const raw = stripUrlsAndHosts(rawInput)
   const lower = raw.toLowerCase()
   if (
     lower.includes("content filter") ||
@@ -232,6 +234,8 @@ export type TryOnJobProgress = {
 export type TryOnDiagnostics = {
   passes?: number
   stage1Cached?: boolean
+  cached?: boolean
+  qualityMode?: "fast" | "quality"
   stage1Ms?: number
   stage2Ms?: number
   faceRefined?: boolean

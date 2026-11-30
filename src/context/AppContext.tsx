@@ -16,6 +16,10 @@ import type {
   AccessibleFont,
   FavoriteOutfit,
   FavoriteOutfitItem,
+  StylistMemoryCategory,
+  StylistMemoryItem,
+  StylistChatMessage,
+  StylistChatOutfit,
 } from "../types"
 import { getContrastTextColor } from "../types"
 import { THEME_COLORS } from "../types/theme"
@@ -1464,6 +1468,46 @@ export interface AppContextType {
   saveOutfitFeedback: (outfitId: string, notes: string, reasons?: string[]) => void
   garmentFeedbackNotes: Record<string, { notes: string; reasons?: string[]; timestamp: string }>
   saveGarmentFeedback: (itemId: string, notes: string, reasons?: string[]) => void
+
+  // Stylist Memory Hub & Standing Notes (per-persona)
+  stylistMemories: StylistMemoryItem[]
+  standingStylistNotes: string
+  updateStandingStylistNotes: (notes: string) => Promise<void>
+  addStylistMemory: (
+    text: string,
+    category?: StylistMemoryCategory,
+    source?: "manual" | "chat" | "feedback",
+  ) => Promise<StylistMemoryItem | null>
+  updateStylistMemory: (
+    id: string,
+    patch: { text?: string; category?: StylistMemoryCategory; active?: boolean },
+  ) => Promise<void>
+  deleteStylistMemory: (id: string) => Promise<void>
+
+  // Shared Conversational Stylist Chat & Cross-Tab Drawer
+  stylistChatMessages: StylistChatMessage[]
+  stylistChatSending: boolean
+  stylistChatDresscode: string
+  setStylistChatDresscode: (dc: string) => void
+  stylistDrawerOpen: boolean
+  setStylistDrawerOpen: (open: boolean) => void
+  memoryModalOpen: boolean
+  setMemoryModalOpen: (open: boolean) => void
+  sendStylistChatMessage: (text: string, options?: { dresscode?: string }) => Promise<void>
+  undoChatSavedMemory: (messageId: string, memoryId: string) => Promise<void>
+  updateStylistChatOutfitItem: (
+    messageId: string,
+    outfitId: number,
+    itemIndex: number,
+    replacementName: string,
+    replacementColor: string,
+  ) => void
+  restyleStylistChatOutfit: (
+    messageId: string,
+    outfitId: number,
+    updatedOutfit: StylistChatOutfit,
+  ) => void
+  clearStylistChat: () => void
 }
 
 type StoredTodayOutfit = {
@@ -1897,7 +1941,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (stored) {
         const parsed = JSON.parse(stored)
         if (Array.isArray(parsed)) {
-          return ensureSeededTryOnItems(parsed)
+          return ensureSeededTryOnItems(parsed, pid)
         }
       }
     } catch { }
@@ -1965,6 +2009,139 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     | "profile"
     | null
   >(null)
+
+  // Stylist Memory Hub & Shared Conversational Stylist Chat State
+  const buildDefaultGreeting = useCallback(
+    (u: UserProfile, items: WardrobeItem[]): StylistChatMessage => {
+      const firstName = u.name.split(" ")[0] || "there"
+      const shoeCount = items.filter((i) => i.category === "Shoes").length
+      const unwornCount = items.filter((i) => i.worn === 0).length
+      const hasSnoopy = items.some((i) => /snoopy/i.test(i.name))
+      const suggestions = [
+        "Style me for a smart-casual dinner tonight",
+        hasSnoopy
+          ? "Build a fun outfit around my Snoopy cardigan"
+          : unwornCount > 0
+            ? `Style one of my ${unwornCount} unworn closet gems`
+            : "Give me a sharp business look with dark shoes",
+        "Which of my shoes work best for formal vs casual?",
+      ]
+      return {
+        id: `welcome-${u.id}`,
+        role: "stylist",
+        text: `Hey ${firstName}! I know your closet inside out — including ${shoeCount} light & dark shoe options across casual to formal. Where are you headed, or want to chat pairings, tweak a look, or tell me a rule to remember?`,
+        timestamp: "Ready",
+        suggestions,
+      }
+    },
+    [],
+  )
+
+  const [stylistMemories, setStylistMemories] = useState<StylistMemoryItem[]>(() => {
+    try {
+      const raw = localStorage.getItem(`tailor_memories_${currentUser.id}`)
+      const parsed = raw ? JSON.parse(raw) : null
+      if (Array.isArray(parsed)) return parsed
+    } catch { }
+    return []
+  })
+  const [standingStylistNotes, setStandingStylistNotes] = useState<string>(() => {
+    try {
+      const saved = localStorage.getItem(`tailor_standing_notes_${currentUser.id}`)
+      if (saved !== null) return saved
+    } catch { }
+    return currentUser.stylistNotes || ""
+  })
+  const [stylistChatMessages, setStylistChatMessages] = useState<StylistChatMessage[]>(() => {
+    try {
+      const raw = localStorage.getItem(`tailor_stylist_chat_${currentUser.id}`)
+      const parsed = raw ? JSON.parse(raw) : null
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed
+    } catch { }
+    return [buildDefaultGreeting(currentUser, wardrobe)]
+  })
+  const [stylistChatSending, setStylistChatSending] = useState(false)
+  const [stylistChatDresscode, setStylistChatDresscode] = useState<string>("")
+  const [stylistDrawerOpen, setStylistDrawerOpen] = useState(false)
+  const [memoryModalOpen, setMemoryModalOpen] = useState(false)
+  const stylistChatAbortRef = useRef<AbortController | null>(null)
+
+  // Sync per-persona memories & standing notes from SQLite (with localStorage fallback)
+  useEffect(() => {
+    const uid = currentUser.id
+    let cancelled = false
+    try {
+      const localMems = localStorage.getItem(`tailor_memories_${uid}`)
+      setStylistMemories(localMems ? JSON.parse(localMems) : [])
+    } catch {
+      setStylistMemories([])
+    }
+    try {
+      const localNotes = localStorage.getItem(`tailor_standing_notes_${uid}`)
+      setStandingStylistNotes(localNotes !== null ? localNotes : currentUser.stylistNotes || "")
+    } catch {
+      setStandingStylistNotes(currentUser.stylistNotes || "")
+    }
+    try {
+      const localChat = localStorage.getItem(`tailor_stylist_chat_${uid}`)
+      const parsedChat = localChat ? JSON.parse(localChat) : null
+      if (Array.isArray(parsedChat) && parsedChat.length > 0) {
+        setStylistChatMessages(parsedChat)
+      } else {
+        setStylistChatMessages([buildDefaultGreeting(currentUser, getWardrobeForPersona(uid))])
+      }
+    } catch {
+      setStylistChatMessages([buildDefaultGreeting(currentUser, getWardrobeForPersona(uid))])
+    }
+
+    void (async () => {
+      try {
+        const resp = await fetch(getApiUrl(`/api/profile/${encodeURIComponent(uid)}/memories`), {
+          headers: { Accept: "application/json" },
+        })
+        if (!resp.ok || cancelled) return
+        const data = (await resp.json().catch(() => null)) as {
+          notes?: string | null
+          memories?: StylistMemoryItem[]
+        } | null
+        if (!data || cancelled) return
+        if (Array.isArray(data.memories)) {
+          setStylistMemories((prev) => {
+            const byId = new Map<string, StylistMemoryItem>()
+            for (const m of data.memories || []) byId.set(m.id, m)
+            for (const m of prev) {
+              if (!byId.has(m.id) && ![...byId.values()].some((x) => x.text.toLowerCase() === m.text.toLowerCase())) {
+                byId.set(m.id, m)
+              }
+            }
+            const merged = [...byId.values()].sort((a, b) => b.createdAt - a.createdAt)
+            try {
+              localStorage.setItem(`tailor_memories_${uid}`, JSON.stringify(merged))
+            } catch { }
+            return merged
+          })
+        }
+        if (typeof data.notes === "string" && data.notes.trim()) {
+          setStandingStylistNotes(data.notes)
+          try {
+            localStorage.setItem(`tailor_standing_notes_${uid}`, data.notes)
+          } catch { }
+        }
+      } catch {
+        // Offline / static preview mode — localStorage remains source of truth
+      }
+    })()
+
+    return () => {
+      cancelled = true
+    }
+  }, [currentUser.id, currentUser.stylistNotes, buildDefaultGreeting])
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(`tailor_stylist_chat_${currentUser.id}`, JSON.stringify(stylistChatMessages.slice(-24)))
+    } catch { }
+  }, [stylistChatMessages, currentUser.id])
 
   useEffect(() => {
     try {
@@ -2375,6 +2552,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             Accept: "application/json",
           },
           body: JSON.stringify({
+            userId: currentUser.id,
             event: preset?.label
               ? `Today's ${preset.label} outfit.`
               : "Everyday wear today.",
@@ -2391,15 +2569,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             reasonConstraint,
             weather: weatherSummary || weatherSnapshot.condition,
             sensorySensitive: currentUser.accessibility.sensorySensitive,
-            stylistNotes: [currentUser.preferredStyle, currentUser.stylistNotes]
+            stylistNotes: [currentUser.preferredStyle, standingStylistNotes || currentUser.stylistNotes]
               .filter(Boolean)
               .join("; "),
+            memories: stylistMemories.filter((m) => m.active).map((m) => m.text),
             wardrobe: availableWardrobe.map(
-              ({ name, category, color, material }) => ({
+              ({ name, category, color, colorName, material, formality, worn }) => ({
                 name,
                 category,
                 color,
+                colorName,
                 material,
+                formality,
+                worn,
               }),
             ),
           }),
@@ -2926,7 +3108,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       const storedW = localStorage.getItem(`tailor_wardrobe_${pid}`)
       const parsed = storedW ? JSON.parse(storedW) : null
       loadedWardrobe = Array.isArray(parsed)
-        ? ensureSeededTryOnItems(parsed)
+        ? ensureSeededTryOnItems(parsed, pid)
         : getWardrobeForPersona(pid)
     } catch {
       loadedWardrobe = getWardrobeForPersona(pid)
@@ -3323,15 +3505,328 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     )
   }
 
+  const updateStandingStylistNotes = async (notes: string) => {
+    const clean = notes.trim()
+    setStandingStylistNotes(clean)
+    setCurrentUser((prev) => ({ ...prev, stylistNotes: clean }))
+    try {
+      localStorage.setItem(`tailor_standing_notes_${currentUser.id}`, clean)
+    } catch { }
+    try {
+      await fetch(getApiUrl(`/api/profile/${encodeURIComponent(currentUser.id)}/memories/notes`), {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ notes: clean }),
+      })
+    } catch { }
+    showToast("Notes Saved", "Your standing stylist notes were updated.", "success")
+  }
+
+  const addStylistMemory = async (
+    text: string,
+    category: StylistMemoryCategory = "preference",
+    source: "manual" | "chat" | "feedback" = "manual",
+  ): Promise<StylistMemoryItem | null> => {
+    const clean = text.trim().replace(/\s+/g, " ")
+    if (!clean) return null
+    const now = Date.now()
+    const optimistic: StylistMemoryItem = {
+      id: `local-${now}-${Math.random().toString(36).slice(2, 7)}`,
+      userId: currentUser.id,
+      text: clean,
+      category,
+      source,
+      active: true,
+      createdAt: now,
+      updatedAt: now,
+    }
+    let finalItem = optimistic
+    try {
+      const resp = await fetch(getApiUrl(`/api/profile/${encodeURIComponent(currentUser.id)}/memories`), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ text: clean, category, source, active: true }),
+      })
+      if (resp.ok) {
+        const data = (await resp.json().catch(() => null)) as { item?: StylistMemoryItem } | null
+        if (data?.item) finalItem = data.item
+      }
+    } catch { }
+
+    setStylistMemories((prev) => {
+      const filtered = prev.filter(
+        (m) => m.id !== finalItem.id && m.text.trim().toLowerCase() !== finalItem.text.toLowerCase(),
+      )
+      const next = [finalItem, ...filtered]
+      try {
+        localStorage.setItem(`tailor_memories_${currentUser.id}`, JSON.stringify(next))
+      } catch { }
+      return next
+    })
+    return finalItem
+  }
+
+  const updateStylistMemory = async (
+    id: string,
+    patch: { text?: string; category?: StylistMemoryCategory; active?: boolean },
+  ) => {
+    setStylistMemories((prev) => {
+      const next = prev.map((m) =>
+        m.id === id
+          ? {
+              ...m,
+              ...(typeof patch.text === "string" ? { text: patch.text.trim() } : {}),
+              ...(patch.category ? { category: patch.category } : {}),
+              ...(typeof patch.active === "boolean" ? { active: patch.active } : {}),
+              updatedAt: Date.now(),
+            }
+          : m,
+      )
+      try {
+        localStorage.setItem(`tailor_memories_${currentUser.id}`, JSON.stringify(next))
+      } catch { }
+      return next
+    })
+    try {
+      await fetch(
+        getApiUrl(`/api/profile/${encodeURIComponent(currentUser.id)}/memories/${encodeURIComponent(id)}`),
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(patch),
+        },
+      )
+    } catch { }
+  }
+
+  const deleteStylistMemory = async (id: string) => {
+    setStylistMemories((prev) => {
+      const next = prev.filter((m) => m.id !== id)
+      try {
+        localStorage.setItem(`tailor_memories_${currentUser.id}`, JSON.stringify(next))
+      } catch { }
+      return next
+    })
+    try {
+      await fetch(
+        getApiUrl(`/api/profile/${encodeURIComponent(currentUser.id)}/memories/${encodeURIComponent(id)}`),
+        { method: "DELETE", headers: { Accept: "application/json" } },
+      )
+    } catch { }
+  }
+
+  const undoChatSavedMemory = async (messageId: string, memoryId: string) => {
+    await deleteStylistMemory(memoryId)
+    setStylistChatMessages((prev) =>
+      prev.map((m) => (m.id === messageId ? { ...m, memoryUndone: true } : m)),
+    )
+    showToast("Memory Removed", "Removed that preference from Stylist Memory.", "info")
+  }
+
+  const sendStylistChatMessage = async (
+    rawText: string,
+    options?: { dresscode?: string },
+  ) => {
+    const trimmed = rawText.trim()
+    if (!trimmed || stylistChatSending) return
+
+    stylistChatAbortRef.current?.abort()
+    const controller = new AbortController()
+    stylistChatAbortRef.current = controller
+
+    const userMsg: StylistChatMessage = {
+      id: `u-${Date.now()}`,
+      role: "user",
+      text: trimmed,
+      timestamp: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+    }
+
+    const priorMessages = stylistChatMessages
+    const latestOutfitMsg = [...priorMessages]
+      .reverse()
+      .find((m) => m.role === "stylist" && m.outfits && m.outfits.length > 0)
+
+    setStylistChatMessages((prev) => [...prev, userMsg])
+    setStylistChatSending(true)
+
+    try {
+      const cleanWardrobe = wardrobe.filter(
+        (w) => w.status !== "dirty" && w.status !== "washing",
+      )
+      const availableWardrobe = cleanWardrobe.length >= 3 ? cleanWardrobe : wardrobe
+      const upcomingEvents = getUpcomingEventsForWeather(calendarEvents, new Date())
+      const weatherSummary = formatWeatherForStylist(weather)
+      const activeDc = options?.dresscode !== undefined ? options.dresscode : stylistChatDresscode
+
+      const resp = await fetch(getApiUrl("/api/stylist/chat"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Accept: "application/json" },
+        signal: controller.signal,
+        body: JSON.stringify({
+          userId: currentUser.id,
+          userName: currentUser.name,
+          message: trimmed,
+          dresscode: activeDc,
+          weather: weatherSummary || weather.condition,
+          calendarEvents: upcomingEvents,
+          sensorySensitive: currentUser.accessibility.sensorySensitive,
+          lowDecisionMode: currentUser.accessibility.lowDecisionMode,
+          stylistNotes: [currentUser.preferredStyle, standingStylistNotes || currentUser.stylistNotes]
+            .filter(Boolean)
+            .join("; "),
+          memories: stylistMemories.filter((m) => m.active).map((m) => m.text),
+          history: priorMessages
+            .filter((m) => !m.id.startsWith("welcome-") && !m.isError)
+            .slice(-8)
+            .map((m) => ({ role: m.role, text: m.text })),
+          currentOutfits: latestOutfitMsg?.outfits || [],
+          wardrobe: availableWardrobe.map(
+            ({ name, category, color, colorName, material, formality, worn }) => ({
+              name,
+              category,
+              color,
+              colorName,
+              material,
+              formality,
+              worn,
+            }),
+          ),
+        }),
+      })
+
+      const contentType = resp.headers.get("content-type") || ""
+      if (!contentType.includes("application/json")) {
+        throw new Error("Host PC AI server is offline or unreachable.")
+      }
+      const data = (await resp.json()) as {
+        reply?: string
+        advice?: string
+        outfits?: StylistChatOutfit[]
+        savedMemory?: StylistMemoryItem | null
+        suggestions?: string[]
+        error?: string
+      }
+      if (!resp.ok || (!data.reply && !data.advice)) {
+        throw new Error(data.error || "Stylist could not reply right now.")
+      }
+
+      if (data.savedMemory) {
+        const savedMem = data.savedMemory
+        setStylistMemories((prev) => {
+          const filtered = prev.filter(
+            (m) => m.id !== savedMem.id && m.text.toLowerCase() !== savedMem.text.toLowerCase(),
+          )
+          const next = [savedMem, ...filtered]
+          try {
+            localStorage.setItem(`tailor_memories_${currentUser.id}`, JSON.stringify(next))
+          } catch { }
+          return next
+        })
+      }
+
+      const replyMsg: StylistChatMessage = {
+        id: `s-${Date.now()}`,
+        role: "stylist",
+        text: data.reply || data.advice || "",
+        timestamp: new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" }),
+        outfits: Array.isArray(data.outfits) && data.outfits.length > 0 ? data.outfits : undefined,
+        savedMemory: data.savedMemory || null,
+        suggestions: Array.isArray(data.suggestions) ? data.suggestions : undefined,
+      }
+      setStylistChatMessages((prev) => [...prev, replyMsg])
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return
+      const errText = formatAiErrorMessage(err, "Could not reach the AI Stylist right now.")
+      setStylistChatMessages((prev) => [
+        ...prev,
+        {
+          id: `err-${Date.now()}`,
+          role: "stylist",
+          text: errText,
+          timestamp: "Error",
+          isError: true,
+        },
+      ])
+    } finally {
+      if (stylistChatAbortRef.current === controller) {
+        stylistChatAbortRef.current = null
+      }
+      setStylistChatSending(false)
+    }
+  }
+
+  const updateStylistChatOutfitItem = (
+    messageId: string,
+    outfitId: number,
+    itemIndex: number,
+    replacementName: string,
+    replacementColor: string,
+  ) => {
+    setStylistChatMessages((prev) =>
+      prev.map((msg) => {
+        if (msg.id !== messageId || !msg.outfits) return msg
+        return {
+          ...msg,
+          outfits: msg.outfits.map((o) => {
+            if (o.id !== outfitId) return o
+            const items = [...o.items]
+            if (items[itemIndex]) {
+              items[itemIndex] = {
+                ...items[itemIndex],
+                desc: replacementName,
+                color: replacementColor,
+              }
+            }
+            return { ...o, items }
+          }),
+        }
+      }),
+    )
+    showToast("Piece Updated", `Swapped in ${replacementName}.`, "info")
+  }
+
+  const restyleStylistChatOutfit = (
+    messageId: string,
+    outfitId: number,
+    updatedOutfit: StylistChatOutfit,
+  ) => {
+    setStylistChatMessages((prev) =>
+      prev.map((msg) => {
+        if (msg.id !== messageId || !msg.outfits) return msg
+        return {
+          ...msg,
+          outfits: msg.outfits.map((o) => (o.id === outfitId ? updatedOutfit : o)),
+        }
+      }),
+    )
+  }
+
+  const clearStylistChat = () => {
+    stylistChatAbortRef.current?.abort()
+    setStylistChatSending(false)
+    const reset = [buildDefaultGreeting(currentUser, wardrobe)]
+    setStylistChatMessages(reset)
+    try {
+      localStorage.setItem(`tailor_stylist_chat_${currentUser.id}`, JSON.stringify(reset))
+    } catch { }
+  }
+
   const saveOutfitFeedback = (outfitId: string, notes: string, reasons?: string[]) => {
     const timestamp = new Date().toISOString()
     setOutfitFeedbackNotes((prev) => ({
       ...prev,
       [outfitId]: { notes, reasons, timestamp },
     }))
+    const summaryParts = [
+      reasons && reasons.length > 0 ? reasons.join(", ") : "",
+      notes.trim(),
+    ].filter(Boolean)
+    if (summaryParts.length > 0) {
+      void addStylistMemory(`Outfit feedback: ${summaryParts.join(" — ")}`, "feedback", "feedback")
+    }
     showToast(
-      "Feedback Recorded",
-      "Your outfit notes have been saved to your styling preferences.",
+      "Saved to Stylist Memory",
+      "Your outfit feedback was added to your Stylist Memory.",
       "success",
     )
   }
@@ -3342,9 +3837,17 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ...prev,
       [itemId]: { notes, reasons, timestamp },
     }))
+    const itemName = wardrobe.find((w) => String(w.id) === String(itemId))?.name || itemId
+    const summaryParts = [
+      reasons && reasons.length > 0 ? reasons.join(", ") : "",
+      notes.trim(),
+    ].filter(Boolean)
+    if (summaryParts.length > 0) {
+      void addStylistMemory(`On "${itemName}": ${summaryParts.join(" — ")}`, "feedback", "feedback")
+    }
     showToast(
-      "Feedback Recorded",
-      "Your garment notes have been saved.",
+      "Saved to Stylist Memory",
+      "Your garment feedback was added to your Stylist Memory.",
       "success",
     )
   }
@@ -3430,6 +3933,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         saveOutfitFeedback,
         garmentFeedbackNotes,
         saveGarmentFeedback,
+        stylistMemories,
+        standingStylistNotes,
+        updateStandingStylistNotes,
+        addStylistMemory,
+        updateStylistMemory,
+        deleteStylistMemory,
+        stylistChatMessages,
+        stylistChatSending,
+        stylistChatDresscode,
+        setStylistChatDresscode,
+        stylistDrawerOpen,
+        setStylistDrawerOpen,
+        memoryModalOpen,
+        setMemoryModalOpen,
+        sendStylistChatMessage,
+        undoChatSavedMemory,
+        updateStylistChatOutfitItem,
+        restyleStylistChatOutfit,
+        clearStylistChat,
       }}
     >
       {children}

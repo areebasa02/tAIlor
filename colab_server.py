@@ -91,18 +91,15 @@ TRYON_PRELOAD = os.environ.get(
 TEXT_MODEL_ID = os.environ.get("LLM_TEXT_MODEL", "Qwen/Qwen2.5-3B-Instruct")
 VISION_MODEL_ID = os.environ.get("LLM_VISION_MODEL", "Qwen/Qwen2.5-VL-3B-Instruct")
 
-# On 24 GB+ GPUs with co-resident Try-On enabled, default Qwen2.5-3B text (~2.0 GB) and
-# Qwen2.5-VL-3B vision (~2.6 GB) to 4-bit NF4 when bitsandbytes is available unless
-# explicitly forced unquantized via LLM_FORCE_UNQUANTIZED=true.
+# On 24 GB+ GPUs with Try-On GPU-pinned, keep Qwen2.5-3B and Qwen2.5-VL-3B unquantized in bf16
+# so they can be parked cleanly in system RAM (0 GB VRAM) whenever Try-On runs, preventing Windows WDDM spill.
 _force_unquant = os.environ.get("LLM_FORCE_UNQUANTIZED", "false").lower() in {"1", "true", "yes"}
 _raw_quant = os.environ.get("LLM_QUANTIZE", "").lower()
 QUANTIZE_MODELS = (
     (not _force_unquant)
     and _bitsandbytes_available()
-    and (
-        _raw_quant in {"1", "true", "yes"}
-        or (IS_HIGH_VRAM_GPU and TRYON_PRELOAD)
-    )
+    and (not (IS_HIGH_VRAM_GPU and TRYON_PRELOAD))
+    and (_raw_quant in {"1", "true", "yes"})
 )
 QUANT_BITS = int(os.environ.get("LLM_QUANT_BITS", "4"))
 LOAD_MODE = os.environ.get("LLM_LOAD_MODE", "both").lower()
@@ -185,6 +182,7 @@ def _load_models_worker() -> None:
         if TRYON_PRELOAD and torch.cuda.is_available():
             _set_load_status("loading", f"Pre-warming Try-On ({get_tryon_model_summary()})…")
             with gpu_lock:
+                _free_cuda_vram(offload_text=True, offload_vision=True)
                 warmup_tryon_pipelines(hf_token=HF_TOKEN, coresident_gpu=IS_HIGH_VRAM_GPU)
         _set_load_status("ready", "Models ready")
         if torch.cuda.is_available():
@@ -497,6 +495,7 @@ class TryOnRequest(BaseModel):
     body_preset: str | None = Field(default=None, alias="bodyPreset")
     fit_style: str | None = Field(default="standard", alias="fitStyle")
     material_id: str | None = Field(default="porcelain", alias="materialId")
+    quality_mode: str | None = Field(default="quality", alias="qualityMode")
     seed: int | None = None
     bypass_pose_cache: bool = Field(default=False, alias="bypassPoseCache")
 
@@ -630,11 +629,10 @@ def _ensure_text_device() -> torch.device:
     if torch.cuda.is_available() and TEXT_DEVICE != "cpu" and not _model_is_quantized(text_model):
         cur = _current_device_str(text_model)
         if not cur.startswith("cuda"):
-            _free_cuda_vram(
-                min_free_gb=6.8,
-                offload_vision=not IS_HIGH_VRAM_GPU,
-            )
-            text_model_device = _move_unquantized(text_model, "cuda:0")
+            _free_cuda_vram(min_free_gb=6.6, offload_vision=True)
+            free_bytes, _ = torch.cuda.mem_get_info()
+            if free_bytes >= 6.4 * (1024**3):
+                text_model_device = _move_unquantized(text_model, "cuda:0")
     return next(text_model.parameters()).device
 
 
@@ -643,11 +641,10 @@ def _ensure_vision_device() -> torch.device:
     if torch.cuda.is_available() and not _model_is_quantized(vision_model):
         cur = _current_device_str(vision_model)
         if not cur.startswith("cuda"):
-            _free_cuda_vram(
-                min_free_gb=8.2,
-                offload_text=not IS_HIGH_VRAM_GPU,
-            )
-            vision_model_device = _move_unquantized(vision_model, "cuda:0")
+            _free_cuda_vram(min_free_gb=8.0, offload_text=True)
+            free_bytes, _ = torch.cuda.mem_get_info()
+            if free_bytes >= 7.8 * (1024**3):
+                vision_model_device = _move_unquantized(vision_model, "cuda:0")
     return next(vision_model.parameters()).device
 
 
@@ -1068,11 +1065,8 @@ def virtual_try_on(request: TryOnRequest):
         _set_tryon_progress(request.job_id, phase, label, percent, step, total_steps)
 
     with _gpu_task("try-on"):
-        # On 24 GB+ GPUs, keep Qwen + Try-On co-resident; only spill unquantized text model if free VRAM < 2.2 GB!
-        if IS_HIGH_VRAM_GPU:
-            _free_cuda_vram(min_free_gb=2.2, offload_text=False, offload_vision=False)
-        else:
-            _free_cuda_vram(offload_text=True, offload_vision=True)
+        # Park unquantized chat/vision LLMs in system RAM so FireRed stays 100% GPU-pinned with zero WDDM spill.
+        _free_cuda_vram(offload_text=True, offload_vision=True)
 
         try:
             gen_out = generate_sdxl_tryon(
@@ -1094,6 +1088,7 @@ def virtual_try_on(request: TryOnRequest):
                 face_img=face_img,
                 user_photo_img=user_photo_img,
                 photo_mode=norm_photo_mode,
+                quality_mode=request.quality_mode,
                 seed=request.seed,
                 bypass_pose_cache=request.bypass_pose_cache,
                 hf_token=HF_TOKEN,
@@ -1121,6 +1116,8 @@ def virtual_try_on(request: TryOnRequest):
         "diagnostics": {
             "passes": gen_out["passes"],
             "stage1Cached": gen_out["stage1Cached"],
+            "cached": bool(gen_out.get("cached", False)),
+            "qualityMode": gen_out.get("qualityMode", request.quality_mode or "quality"),
             "stage1Ms": gen_out["stage1Ms"],
             "stage2Ms": gen_out["stage2Ms"],
             "faceRefined": gen_out.get("faceRefined", False),

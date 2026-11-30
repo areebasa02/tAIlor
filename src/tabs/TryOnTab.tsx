@@ -73,6 +73,13 @@ const FIT_OPTIONS: { id: GarmentFitStyle; label: string }[] = [
   { id: "relaxed", label: "Relaxed" },
 ]
 
+type TryOnQualityMode = "fast" | "quality"
+
+const QUALITY_OPTIONS: { id: TryOnQualityMode; label: string; hint: string }[] = [
+  { id: "fast", label: "⚡ Fast Draft", hint: "~17s · 4 steps" },
+  { id: "quality", label: "✨ High Quality", hint: "~42s · 8 steps" },
+]
+
 function getMannequinImagePath(
   body: MannequinBodyOptionId,
   pose: MannequinPoseOptionId,
@@ -205,6 +212,15 @@ export default function TryOnTab() {
     } catch { }
     return "standard"
   })
+  const [qualityMode, setQualityMode] = useState<TryOnQualityMode>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(prefsKey) || "{}")
+      if (saved.qualityMode === "fast" || saved.qualityMode === "quality") {
+        return saved.qualityMode
+      }
+    } catch { }
+    return "quality"
+  })
 
   useEffect(() => {
     try {
@@ -220,10 +236,12 @@ export default function TryOnTab() {
           ? saved.fitStyle
           : "standard",
       )
+      setQualityMode(saved.qualityMode === "fast" ? "fast" : "quality")
     } catch {
       setMannequinBody("standard")
       setMannequinPose("standing")
       setFitStyle("standard")
+      setQualityMode("quality")
     }
   }, [prefsKey])
 
@@ -231,10 +249,10 @@ export default function TryOnTab() {
     try {
       localStorage.setItem(
         prefsKey,
-        JSON.stringify({ body: mannequinBody, pose: mannequinPose, fitStyle }),
+        JSON.stringify({ body: mannequinBody, pose: mannequinPose, fitStyle, qualityMode }),
       )
     } catch { }
-  }, [prefsKey, mannequinBody, mannequinPose, fitStyle])
+  }, [prefsKey, mannequinBody, mannequinPose, fitStyle, qualityMode])
 
   const outfitList = useMemo(() => Object.values(outfits), [outfits])
   const [recIndex, setRecIndex] = useState(0)
@@ -274,6 +292,11 @@ export default function TryOnTab() {
   const [liveProgress, setLiveProgress] = useState<TryOnLiveProgress | null>(null)
   const [beforeImage, setBeforeImage] = useState<string | null>(null)
   const [generatedImage, setGeneratedImage] = useState<string | null>(null)
+  const [lastResultMeta, setLastResultMeta] = useState<{
+    cached: boolean
+    qualityMode: TryOnQualityMode
+    stage2Ms?: number
+  } | null>(null)
   const [generationError, setGenerationError] = useState("")
   const [resultView, setResultView] = useState<ResultViewMode>("after")
   const [speakingPreview, setSpeakingPreview] = useState(false)
@@ -748,10 +771,12 @@ export default function TryOnTab() {
           poseLabel: mannequinPose,
           bodyPreset: mannequinBody,
           fitStyle,
+          qualityMode,
           includeMyFace: false,
           hasCustomFaceUpload: usingPicture,
           faceConsentConfirmed: true,
           seed: freshSeed ? Math.floor(Math.random() * 2_000_000_000) : undefined,
+          bypassPoseCache: freshSeed,
         },
         {
           signal: abortController.signal,
@@ -778,6 +803,11 @@ export default function TryOnTab() {
       )
 
       setGeneratedImage(result.imageUrl)
+      setLastResultMeta({
+        cached: Boolean(result.diagnostics?.cached),
+        qualityMode: result.diagnostics?.qualityMode === "fast" ? "fast" : qualityMode,
+        stage2Ms: result.diagnostics?.stage2Ms,
+      })
       setResultView("after")
       setStep("preview")
     } catch (error) {
@@ -1524,6 +1554,38 @@ export default function TryOnTab() {
               </div>
             </div>
 
+            {/* Speed / Quality Mode Picker */}
+            <div className="space-y-1.5 pt-2 border-t border-border/80">
+              <span className="text-[11px] font-black uppercase tracking-wider text-muted-foreground block">
+                Render Speed
+              </span>
+              <div
+                role="group"
+                aria-label="Render speed and quality"
+                className="grid grid-cols-2 gap-1.5"
+              >
+                {QUALITY_OPTIONS.map((opt) => {
+                  const active = qualityMode === opt.id
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => setQualityMode(opt.id)}
+                      className={`min-h-[42px] px-2.5 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-all cursor-pointer flex flex-col items-center justify-center leading-tight ${
+                        active
+                          ? "bg-card text-foreground border-pink shadow-xs"
+                          : "bg-muted text-muted-foreground border-border hover:text-foreground"
+                      }`}
+                    >
+                      <span>{opt.label}</span>
+                      <span className="text-[10px] font-semibold opacity-75">{opt.hint}</span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+
             {/* Primary CTA */}
             <div className="flex items-center gap-2 pt-1">
               <button
@@ -1719,7 +1781,11 @@ export default function TryOnTab() {
                 className="w-full h-auto max-h-[540px] object-contain block"
               />
               <span className="absolute bottom-2.5 left-2.5 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-black/60 text-white backdrop-blur-xs">
-                AI Preview
+                {lastResultMeta?.cached
+                  ? "AI Preview · ⚡ Instant Cache"
+                  : lastResultMeta?.stage2Ms
+                    ? `AI Preview · ${lastResultMeta.qualityMode === "fast" ? "⚡ Fast Draft" : "✨ High Quality"} (${(lastResultMeta.stage2Ms / 1000).toFixed(1)}s)`
+                    : "AI Preview"}
               </span>
             </div>
           )}

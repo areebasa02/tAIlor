@@ -31,6 +31,8 @@ import { AppProvider, useApp } from "./context/AppContext"
 import { AiHostProvider } from "./context/AiHostContext"
 import { AiHostHeaderPill } from "./components/AiHostStatus"
 import { BottomSheet } from "./components/BottomSheet"
+import { StylistChatDrawer } from "./components/StylistChatDrawer"
+import { StylistMemoryModal } from "./components/StylistMemoryHub"
 import { getContrastTextColor, type AccessibleFont, type FontScale } from "./types"
 import {
   getReadableColorLabel,
@@ -957,6 +959,12 @@ function MainApp() {
             )
           })}
         </nav>
+
+        <StylistChatDrawer
+          currentTab={tab}
+          onOpenFullTab={() => handleSelectTab("generator")}
+        />
+        <StylistMemoryModal />
       </div>
     </div>
   )

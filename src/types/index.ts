@@ -233,6 +233,56 @@ export interface FeedbackRecord {
   timestamp: string
 }
 
+export type StylistMemoryCategory =
+  | "preference"
+  | "dislike"
+  | "fit"
+  | "shoes"
+  | "color"
+  | "fabric"
+  | "occasion"
+  | "feedback"
+
+export interface StylistMemoryItem {
+  id: string
+  userId: string
+  text: string
+  category: StylistMemoryCategory
+  source: "manual" | "chat" | "feedback"
+  active: boolean
+  createdAt: number
+  updatedAt: number
+}
+
+export interface StylistChatOutfitItem {
+  type: string
+  desc: string
+  color: string
+  emoji: string
+}
+
+export interface StylistChatOutfit {
+  id: number
+  label: string
+  dresscodeMatch: string
+  rationale: string
+  whyExplanation?: string
+  usedFallback?: boolean
+  items: StylistChatOutfitItem[]
+}
+
+export interface StylistChatMessage {
+  id: string
+  role: "user" | "stylist"
+  text: string
+  timestamp: string
+  outfits?: StylistChatOutfit[]
+  savedMemory?: StylistMemoryItem | null
+  memoryUndone?: boolean
+  suggestions?: string[]
+  isError?: boolean
+}
+
 export interface FavoriteOutfitItem {
   type: string
   name: string
