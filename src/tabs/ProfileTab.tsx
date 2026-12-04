@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, LogOut, Sparkles } from "lucide-react"
+import { ArrowLeft, LogOut, RotateCcw, Sparkles, Trash2 } from "lucide-react"
 import { StylistMemoryPanel } from "../components/StylistMemoryHub"
 import { useApp, PRESET_PERSONAS } from "../context/AppContext"
 import { getContrastTextColor } from "../types"
@@ -14,7 +14,10 @@ import {
 export default function ProfileTab({ onBack }: { onBack: () => void }) {
   const {
     user,
+    savedAccounts,
+    deleteSavedAccount,
     switchUser,
+    resetActiveDemoProfile,
     updateAccessibility,
     applyQuizResult,
     logout,
@@ -23,6 +26,7 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
     toggleTheme,
   } = useApp()
   const [confirmLogout, setConfirmLogout] = useState(false)
+  const [confirmDemoReset, setConfirmDemoReset] = useState(false)
   const [quizOpen, setQuizOpen] = useState(false)
   const [savedPhoto, setSavedPhoto] = useState<SavedProfileTryOnPhoto | null>(null)
   const [photoBusy, setPhotoBusy] = useState(false)
@@ -230,22 +234,64 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
               <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
                 <span aria-hidden="true">⚡ </span>Demo Profiles
               </span>
-              <span className="text-xs font-bold text-muted-foreground shrink-0">
-                Try different needs
-              </span>
+              <button
+                type="button"
+                onClick={() => setConfirmDemoReset(true)}
+                className="min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-bold border border-border bg-muted text-foreground hover:border-pink/50 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                title="Reset active profile's closet, hamper, and wear log to clean presentation defaults"
+              >
+                <RotateCcw className="w-3 h-3 text-pink" />
+                <span>Reset Demo Profile</span>
+              </button>
             </div>
 
+            {confirmDemoReset && (
+              <div
+                role="region"
+                aria-label="Confirm demo profile reset"
+                className="rounded-2xl p-3 border-2 border-pink/40 bg-pink/8 space-y-2 animate-in fade-in duration-150"
+              >
+                <p className="text-xs font-bold text-foreground">
+                  Reset {user.name.split(" ")[0]}&apos;s demo state?
+                </p>
+                <p className="text-[11px] text-muted-foreground leading-snug">
+                  Restores default closet pieces, marks everything clean (0 in hamper), and resets today&apos;s wear log. Saved Try-On photos and Lookbook renders are kept safe.
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDemoReset(false)}
+                    className="flex-1 min-h-[36px] rounded-xl text-xs font-bold border border-border bg-card text-foreground cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetActiveDemoProfile()
+                      setConfirmDemoReset(false)
+                    }}
+                    className="flex-1 min-h-[36px] rounded-xl text-xs font-black bg-pink text-white hover:brightness-110 cursor-pointer"
+                  >
+                    Reset Defaults
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 min-[350px]:grid-cols-2 gap-2">
-              {Object.values(PRESET_PERSONAS).map((p) => {
+              {Object.values(PRESET_PERSONAS).map((p, idx, arr) => {
                 const active = user.id === p.id
+                const isLastOdd = arr.length % 2 === 1 && idx === arr.length - 1
                 return (
                   <button
                     key={p.id}
                     type="button"
                     aria-pressed={active}
-                    aria-label={`Switch to profile ${p.name}, ${p.roleTitle}`}
                     onClick={() => switchUser(p.id)}
                     className={`p-2.5 min-h-[54px] rounded-2xl border-2 text-left flex items-center gap-2.5 transition-all hover:scale-[1.01] cursor-pointer ${
+                      isLastOdd ? "min-[350px]:col-span-2" : ""
+                    } ${
                       active
                         ? "bg-pink/15 border-pink shadow-md shadow-pink/20"
                         : "bg-muted border-border hover:border-turquoise"
@@ -281,6 +327,71 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
                 )
               })}
             </div>
+
+            {savedAccounts.length > 0 && (
+              <div className="pt-2.5 border-t border-border space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground">
+                    Saved on this browser
+                  </span>
+                  <span className="text-[11px] font-semibold text-muted-foreground">
+                    Local accounts
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 min-[350px]:grid-cols-2 gap-2">
+                  {savedAccounts.map((acct) => {
+                    const p = acct.profile
+                    const active = user.id === p.id
+                    return (
+                      <div
+                        key={p.id}
+                        className={`rounded-2xl border-2 flex items-center overflow-hidden transition-all ${
+                          active
+                            ? "bg-turquoise/12 border-turquoise shadow-md"
+                            : "bg-muted border-border hover:border-turquoise"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={active}
+                          aria-label={`Switch to local profile ${p.name}`}
+                          onClick={() => switchUser(p.id)}
+                          className="p-2.5 min-h-[54px] text-left flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer"
+                        >
+                          <div
+                            aria-hidden="true"
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-black shrink-0 border-2 border-border"
+                            style={{
+                              background: p.avatarBg,
+                              color: getContrastTextColor(p.avatarBg),
+                            }}
+                          >
+                            {p.initials}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-black text-foreground truncate leading-tight">
+                              {p.name}
+                            </p>
+                            <p className="text-[11px] font-semibold text-muted-foreground leading-tight mt-0.5 truncate">
+                              {p.email}
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteSavedAccount(p.id)}
+                          aria-label={`Remove local account ${p.name}`}
+                          title={`Remove ${p.name} from this browser`}
+                          className="px-2.5 min-h-[54px] flex items-center justify-center text-muted-foreground hover:text-red hover:bg-red/10 border-l border-border transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Wardrobe Summary */}

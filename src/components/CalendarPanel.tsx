@@ -113,7 +113,7 @@ export default function CalendarPanel() {
         type="button"
         onClick={() => setSelectedDay(iso)}
         aria-pressed={isSelected}
-        aria-label={`${formatDayHeading(iso)}${hasEvents ? `, ${dayEvents.length} events` : ""}${hasWears ? `, ${dayWears.length} outfits worn` : ""}`}
+        aria-label={`${day.getDate()}, ${formatDayHeading(iso)}${hasEvents ? `, ${dayEvents.length} event${dayEvents.length === 1 ? "" : "s"}` : ""}${hasWears ? `, ${dayWears.length} outfit${dayWears.length === 1 ? "" : "s"} worn` : ""}`}
         className={`${compact ? "min-h-[52px]" : "min-h-[64px]"} rounded-xl border-2 p-1.5 text-left transition-colors cursor-pointer ${
           isSelected
             ? "border-pink bg-pink/10"
@@ -158,11 +158,19 @@ export default function CalendarPanel() {
             className="text-sm font-black text-foreground"
             style={{ fontFamily: "Nunito, sans-serif" }}
           >
-            Schedule & wears
+            Schedule &amp; wears
           </h2>
           <p className="text-[11px] font-semibold text-muted-foreground leading-snug">
             ICS plans + outfit wear dates/counts
-            {calendarSource ? ` · ${calendarSource}` : ""}
+            {calendarSource
+              ? ` · ${
+                  calendarSource === "upload"
+                    ? "Uploaded .ics"
+                    : calendarSource === "url"
+                      ? "Connected iCal URL"
+                      : "Sample schedule"
+                }`
+              : ""}
           </p>
         </div>
         <button
@@ -299,8 +307,20 @@ export default function CalendarPanel() {
       ) : null}
 
       {viewMode === "week" ? (
-        <div className="grid grid-cols-7 gap-1">
-          {weekDays.map((day) => renderDayCell(day, true))}
+        <div className="space-y-1">
+          <div className="grid grid-cols-7 gap-1">
+            {["S", "M", "T", "W", "T", "F", "S"].map((label, idx) => (
+              <span
+                key={`wk-${label}-${idx}`}
+                className="text-[10px] font-extrabold text-center text-muted-foreground"
+              >
+                {label}
+              </span>
+            ))}
+          </div>
+          <div className="grid grid-cols-7 gap-1">
+            {weekDays.map((day) => renderDayCell(day, true))}
+          </div>
         </div>
       ) : null}
 

@@ -43,7 +43,7 @@ const CALENDAR_GUIDES: Record<
       },
       {
         title: "Upload the .zip or .ics file below",
-        detail: "Click Upload .ics / .zip below — you can pick Google's downloaded .zip directly or unzip it first!",
+        detail: "Click Upload .ics or Google .zip below — you can pick Google's downloaded .zip directly or unzip it first!",
       },
     ],
     urlSteps: [
@@ -333,9 +333,21 @@ export default function CalendarTab() {
             </h2>
             <p className="text-[11px] font-semibold text-muted-foreground mt-0.5 leading-snug">
               Upload a calendar export (.ics or Google .zip) or paste an iCal link.
-              {sourceLabel ? ` · ${sourceLabel}` : ""}
-              {calendarEvents.length > 0 ? ` (${calendarEvents.length} events)` : ""}
             </p>
+            {(sourceLabel || calendarEvents.length > 0) && (
+              <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
+                {sourceLabel && (
+                  <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-card border border-border text-foreground">
+                    {sourceLabel}
+                  </span>
+                )}
+                {calendarEvents.length > 0 && (
+                  <span className="text-[10.5px] font-semibold text-muted-foreground">
+                    {calendarEvents.length} event{calendarEvents.length === 1 ? "" : "s"}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <button
@@ -530,31 +542,25 @@ export default function CalendarTab() {
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          <button
-            type="button"
-            onClick={() => void refreshCalendar()}
-            disabled={busy}
-            className="min-h-[34px] px-2.5 rounded-full text-[11px] font-extrabold border-2 border-border bg-card text-foreground cursor-pointer disabled:opacity-50"
-          >
-            Refresh feed
-          </button>
-          {(calendarSource === "upload" || calendarSource === "url") && (
-            <button
-              type="button"
-              onClick={() => clearCalendar()}
-              disabled={busy}
-              className="min-h-[34px] px-2.5 rounded-full text-[11px] font-extrabold border-2 border-border bg-card text-foreground hover:border-pink cursor-pointer disabled:opacity-50"
-            >
-              Clear &amp; use demo
-            </button>
-          )}
-          {calendarNote ? (
-            <p className="text-[11px] font-semibold text-muted-foreground leading-snug self-center">
-              {calendarNote}
-            </p>
-          ) : null}
-        </div>
+        {((calendarSource === "upload" || calendarSource === "url") || calendarNote) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(calendarSource === "upload" || calendarSource === "url") && (
+              <button
+                type="button"
+                onClick={() => clearCalendar()}
+                disabled={busy}
+                className="min-h-[34px] px-2.5 rounded-full text-[11px] font-extrabold border-2 border-border bg-card text-foreground hover:border-pink cursor-pointer disabled:opacity-50"
+              >
+                Clear &amp; use sample
+              </button>
+            )}
+            {calendarNote ? (
+              <p className="text-[11px] font-semibold text-muted-foreground leading-snug self-center">
+                {calendarNote}
+              </p>
+            ) : null}
+          </div>
+        )}
       </section>
 
       <CalendarPanel />

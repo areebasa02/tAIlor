@@ -2,6 +2,7 @@ import { useEffect, useState } from "react"
 import { Brain, Check, Edit3, Plus, RotateCcw, Trash2, X } from "lucide-react"
 import { BottomSheet } from "./BottomSheet"
 import { PRESET_PERSONAS, useApp } from "../context/AppContext"
+import { isPresetPersonaId } from "../data/personaData"
 import type { StylistMemoryCategory, StylistMemoryItem } from "../types"
 
 const CATEGORY_OPTIONS: { id: StylistMemoryCategory; label: string; emoji: string }[] = [
@@ -46,7 +47,9 @@ export function StylistMemoryPanel({ compact = false }: { compact?: boolean }) {
     setNotesDirty(false)
   }, [standingStylistNotes, user.id])
 
-  const defaultPersonaNotes = PRESET_PERSONAS[user.id]?.stylistNotes || ""
+  const defaultPersonaNotes = isPresetPersonaId(user.id)
+    ? PRESET_PERSONAS[user.id].stylistNotes
+    : user.stylistNotes || ""
 
   const visibleMemories = stylistMemories.filter((m) => {
     if (filterMode === "active") return m.active

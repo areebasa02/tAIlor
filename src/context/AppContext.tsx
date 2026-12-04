@@ -6,6 +6,7 @@ import type {
   OutfitWearEntry,
   AppNotification,
   PersonaId,
+  PresetPersonaId,
   Outfit,
   OutfitItem,
   Direction,
@@ -30,7 +31,18 @@ import {
   getWardrobeForPersona,
   getRecentLooksForPersona,
   getSampleGarmentImage,
+  isPresetPersonaId,
 } from "../data/personaData"
+import {
+  buildStarterWardrobeForStyle,
+  clearUserStorageKeys,
+  findAccountById,
+  getSavedAccounts,
+  getStarterPersonaForStyle,
+  removeSavedAccount,
+  upsertSavedAccount,
+  type StoredLocalAccount,
+} from "../lib/localAccounts"
 import {
   categoryToOutfitType,
   getGarmentEmoji,
@@ -66,7 +78,7 @@ import { formatAiErrorMessage, getApiUrl } from "../lib/aiHost"
 
 export { getContrastTextColor }
 
-export const PRESET_PERSONAS: Record<PersonaId, UserProfile> = {
+export const PRESET_PERSONAS: Record<PresetPersonaId, UserProfile> = {
   eliora: {
     id: "eliora",
     name: "Eliora Browning",
@@ -499,7 +511,7 @@ export function generateRecentLooks(): RecentLook[] {
 
 export const INITIAL_RECENT_LOOKS: RecentLook[] = generateRecentLooks()
 
-export const PERSONA_WEATHER: Record<PersonaId, WeatherData> = {
+export const PERSONA_WEATHER: Record<PresetPersonaId, WeatherData> = {
   eliora: {
     city: "Hammond, LA",
     temp: "58°F",
@@ -551,12 +563,28 @@ export interface AddCustomStyleInput {
   }
 }
 
-export const DEFAULT_DIRECTION_FOR_PERSONA: Record<PersonaId, string> = {
+export const DEFAULT_DIRECTION_FOR_PERSONA: Record<PresetPersonaId, string> = {
   eliora: "pastel_goth",
   ethan: "business_casual",
   jordan: "zero_fatigue",
   josephine: "high_contrast",
   areeba: "creative_chic",
+}
+
+export function getDefaultDirectionForUser(user: Pick<UserProfile, "id" | "preferredStyle">): string {
+  if (isPresetPersonaId(user.id)) {
+    return DEFAULT_DIRECTION_FOR_PERSONA[user.id]
+  }
+  const baseId = getStarterPersonaForStyle(user.preferredStyle || "")
+  return DEFAULT_DIRECTION_FOR_PERSONA[baseId] || "pastel_goth"
+}
+
+export function getWeatherFallbackForUser(user: Pick<UserProfile, "id" | "preferredStyle">): WeatherData {
+  if (isPresetPersonaId(user.id)) {
+    return PERSONA_WEATHER[user.id]
+  }
+  const baseId = getStarterPersonaForStyle(user.preferredStyle || "")
+  return PERSONA_WEATHER[baseId] || PERSONA_WEATHER.eliora
 }
 
 export function getStoredCustomStyles(personaId: string): Record<string, Outfit> {
@@ -573,13 +601,18 @@ export function saveStoredCustomStyles(personaId: string, customStyles: Record<s
   } catch {}
 }
 
-export function getOutfitsForUser(personaId: PersonaId): Record<Direction, Outfit> {
-  const base = PERSONA_OUTFITS[personaId] || PERSONA_OUTFITS.eliora
+export function getOutfitsForUser(
+  personaId: PersonaId,
+  preferredStyle = "",
+): Record<Direction, Outfit> {
+  const base = isPresetPersonaId(personaId)
+    ? PERSONA_OUTFITS[personaId]
+    : PERSONA_OUTFITS[getStarterPersonaForStyle(preferredStyle)]
   const customs = getStoredCustomStyles(personaId)
   return { ...base, ...customs }
 }
 
-export const PERSONA_OUTFITS: Record<PersonaId, Record<Direction, Outfit>> = {
+export const PERSONA_OUTFITS: Record<PresetPersonaId, Record<Direction, Outfit>> = {
   eliora: {
     pastel_goth: {
       direction: "pastel_goth",
@@ -1360,7 +1393,18 @@ export interface AppContextType {
   toggleTheme: () => void
   user: UserProfile
   isAuthenticated: boolean
-  login: (user?: UserProfile) => void
+  savedAccounts: StoredLocalAccount[]
+  refreshSavedAccounts: () => void
+  deleteSavedAccount: (userId: string) => void
+  login: (
+    user?: UserProfile,
+    options?: {
+      includeStarterCloset?: boolean
+      passwordHash?: string
+      saveToRegistry?: boolean
+      isGuest?: boolean
+    },
+  ) => void
   logout: () => void
   switchUser: (personaId: PersonaId) => void
   updateAccessibility: (
@@ -1384,6 +1428,12 @@ export interface AppContextType {
     direction: string
   }) => void
   sendOutfitToLaundry: (itemNames: string[]) => void
+  setWardrobeItemsStatus: (
+    ids: number[],
+    status: "clean" | "dirty" | "washing",
+  ) => void
+  washAllDirtyWardrobeItems: () => number
+  resetActiveDemoProfile: () => void
   notifications: AppNotification[]
   showToast: (
     title: string,
@@ -1632,7 +1682,8 @@ function buildDefaultFavoriteOutfits(
     })
   }
 
-  const pid = personaId || "eliora"
+  const pid = personaId
+  if (!isPresetPersonaId(pid)) return outfits
   if (pid === "eliora") {
     makeLook("fav-eliora-pastel", "Pastel Goth Signature", "Dusty rose blouse · midnight wide-legs", [
       "Pastel pink tailored blouse",
@@ -1771,6 +1822,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.setAttribute("data-theme", theme)
     document.documentElement.classList.toggle("light", theme === "light")
     document.documentElement.classList.toggle("dark", theme === "dark")
+    const metaTheme = document.querySelector('meta[name="theme-color"]')
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#0B0D16" : "#F8F9FC")
+    }
     try {
       localStorage.setItem("tailor_theme", theme)
     } catch { }
@@ -1926,6 +1981,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // User testing: stylist screen first-generation error tracking per login
   const [stylistNetworkErrorTriggered, setStylistNetworkErrorTriggered] = useState<boolean>(false)
 
+  const [savedAccounts, setSavedAccounts] = useState<StoredLocalAccount[]>(() =>
+    getSavedAccounts(),
+  )
+
+  const refreshSavedAccounts = useCallback(() => {
+    setSavedAccounts(getSavedAccounts())
+  }, [])
+
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => {
     try {
       const stored = localStorage.getItem("tailor_user")
@@ -1935,7 +1998,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   })
 
   const [wardrobe, setWardrobe] = useState<WardrobeItem[]>(() => {
-    const pid = (currentUser.id in PERSONA_WARDROBES ? currentUser.id : "eliora") as PersonaId
+    const pid = currentUser.id
     try {
       const stored = localStorage.getItem(`tailor_wardrobe_${pid}`)
       if (stored) {
@@ -1949,7 +2012,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   })
 
   const [recentLooks, setRecentLooks] = useState<RecentLook[]>(() => {
-    const pid = (currentUser.id in PERSONA_RECENT_LOOKS ? currentUser.id : "eliora") as PersonaId
+    const pid = currentUser.id
     try {
       const stored = localStorage.getItem(`tailor_recent_looks_${pid}`)
       if (stored) return JSON.parse(stored)
@@ -1958,7 +2021,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   })
 
   const [outfitWearLog, setOutfitWearLog] = useState<OutfitWearEntry[]>(() => {
-    const pid = (currentUser.id in PERSONA_RECENT_LOOKS ? currentUser.id : "eliora") as PersonaId
+    const pid = currentUser.id
     try {
       const stored = localStorage.getItem(`tailor_outfit_wear_log_${pid}`)
       if (stored) {
@@ -1979,14 +2042,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const outfitWearCounts = aggregateWearCounts(outfitWearLog)
 
   const [favoriteOutfits, setFavoriteOutfits] = useState<FavoriteOutfit[]>(() => {
-    const pid = (currentUser.id in PERSONA_WARDROBES ? currentUser.id : "eliora") as PersonaId
+    const pid = currentUser.id
     try {
       const stored = localStorage.getItem(`tailor_favorite_outfit_objects_${pid}`)
       if (stored !== null) {
         const parsed = JSON.parse(stored)
         if (Array.isArray(parsed)) {
           const hydrated = hydrateFavoriteOutfits(parsed, wardrobe)
-          if (hydrated.length === 1 && hydrated[0]?.id === "fav-blue-casual") {
+          if (
+            isPresetPersonaId(pid) &&
+            hydrated.length === 1 &&
+            hydrated[0]?.id === "fav-blue-casual"
+          ) {
             const defaults = buildDefaultFavoriteOutfits(wardrobe, pid)
             const extras = defaults.filter((d) => d.id !== "fav-blue-casual")
             return [...extras, ...hydrated]
@@ -2145,7 +2212,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     try {
-      const pid = (currentUser.id in PERSONA_WARDROBES ? currentUser.id : "eliora") as PersonaId
+      const pid = currentUser.id
       localStorage.setItem(`tailor_favorite_outfit_objects_${pid}`, JSON.stringify(favoriteOutfits))
     } catch { }
   }, [favoriteOutfits, currentUser.id])
@@ -2154,14 +2221,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   // Stylist Outfits State managed in AppContext
   const [outfits, setOutfits] = useState<Record<Direction, Outfit>>(() => {
-    return getOutfitsForUser(currentUser.id)
+    return getOutfitsForUser(currentUser.id, currentUser.preferredStyle)
   })
 
   const [selectedDirection, setSelectedDirection] = useState<Direction>(() => {
-    const initialOutfits = getOutfitsForUser(currentUser.id)
-    const def =
-      DEFAULT_DIRECTION_FOR_PERSONA[currentUser.id] ||
-      Object.keys(initialOutfits)[0]
+    const initialOutfits = getOutfitsForUser(currentUser.id, currentUser.preferredStyle)
+    const def = getDefaultDirectionForUser(currentUser)
     return def in initialOutfits ? def : Object.keys(initialOutfits)[0]
   })
 
@@ -2178,7 +2243,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const aiHostTextLoaded = aiHost?.payload?.backend?.loaded?.text
   const aiHostActiveTask = aiHost?.payload?.backend?.active_task
   const [weather, setWeather] = useState<WeatherData>(() => ({
-    ...(PERSONA_WEATHER[currentUser.id] || PERSONA_WEATHER.eliora),
+    ...getWeatherFallbackForUser(currentUser),
     adviceSource: "preset",
   }))
   const [weatherAdviceLoading, setWeatherAdviceLoading] = useState(false)
@@ -2326,7 +2391,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       requestGeolocation: false,
       preferLastKnown: true,
       preferIpFallback: true,
-      fallback: PERSONA_WEATHER[currentUser.id] || PERSONA_WEATHER.eliora,
+      fallback: getWeatherFallbackForUser(currentUser),
     }).then((result) => {
       if (cancelled || hasGpsWeatherRef.current) return
       if (result.source !== "fallback") {
@@ -2512,6 +2577,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
       const inFlight = todayOutfitRequestsRef.current.get(requestKey)
       if (!force && inFlight) return inFlight
+
+      if (wardrobe.length === 0) {
+        return Promise.reject(
+          new Error("Your closet is empty — add a few pieces in Closet to generate outfits."),
+        )
+      }
 
       const preset = outfits[targetDirection]
       const avoidSet = new Set<string>()
@@ -3037,8 +3108,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       saveStoredCustomStyles(currentUser.id, saved)
 
       if (selectedDirection === directionKey) {
-        const fallbackDir =
-          DEFAULT_DIRECTION_FOR_PERSONA[currentUser.id] || Object.keys(next)[0]
+        const fallbackDir = getDefaultDirectionForUser(currentUser)
         setSelectedDirection(
           fallbackDir in next ? fallbackDir : Object.keys(next)[0],
         )
@@ -3063,21 +3133,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     try {
-      const pid = (currentUser.id in PERSONA_WARDROBES ? currentUser.id : "eliora") as PersonaId
+      const pid = currentUser.id
       localStorage.setItem(`tailor_wardrobe_${pid}`, JSON.stringify(wardrobe))
     } catch { }
   }, [wardrobe, currentUser.id])
 
   useEffect(() => {
     try {
-      const pid = (currentUser.id in PERSONA_RECENT_LOOKS ? currentUser.id : "eliora") as PersonaId
+      const pid = currentUser.id
       localStorage.setItem(`tailor_recent_looks_${pid}`, JSON.stringify(recentLooks))
     } catch { }
   }, [recentLooks, currentUser.id])
 
   useEffect(() => {
     try {
-      const pid = (currentUser.id in PERSONA_RECENT_LOOKS ? currentUser.id : "eliora") as PersonaId
+      const pid = currentUser.id
       localStorage.setItem(`tailor_outfit_wear_log_${pid}`, JSON.stringify(outfitWearLog))
     } catch { }
   }, [outfitWearLog, currentUser.id])
@@ -3162,24 +3232,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }
 
-  const login = (customUser?: UserProfile) => {
-    const userToSet = customUser || currentUser
+  const activateUserSession = (userToSet: UserProfile) => {
+    const pid = userToSet.id
     setCurrentUser(userToSet)
-    setIsAuthenticated(true)
     setStylistNetworkErrorTriggered(false)
-    const pid = (userToSet.id in PERSONA_OUTFITS ? userToSet.id : "eliora") as PersonaId
     loadPersonaData(pid)
-    const loadedOutfits = getOutfitsForUser(pid)
+    const loadedOutfits = getOutfitsForUser(pid, userToSet.preferredStyle)
     setOutfits(loadedOutfits)
     setTodayOutfitRecord(getStoredTodayOutfit(pid))
-    const defaultDir =
-      DEFAULT_DIRECTION_FOR_PERSONA[pid] || Object.keys(loadedOutfits)[0]
+    const defaultDir = getDefaultDirectionForUser(userToSet)
     setSelectedDirection(
       defaultDir in loadedOutfits ? defaultDir : Object.keys(loadedOutfits)[0],
     )
     if (!hasGpsWeatherRef.current && !hasLiveWeatherRef.current) {
       setWeather({
-        ...(PERSONA_WEATHER[pid] || PERSONA_WEATHER.eliora),
+        ...getWeatherFallbackForUser(userToSet),
         adviceSource: "preset",
       })
     } else {
@@ -3196,6 +3263,49 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setOutfitHistory([])
   }
 
+  const login = (
+    customUser?: UserProfile,
+    options?: {
+      includeStarterCloset?: boolean
+      passwordHash?: string
+      saveToRegistry?: boolean
+      isGuest?: boolean
+    },
+  ) => {
+    const userToSet = customUser || currentUser
+    const uid = userToSet.id
+
+    if (options?.isGuest) {
+      clearUserStorageKeys(uid)
+      const starterItems = buildStarterWardrobeForStyle(userToSet.preferredStyle)
+      try {
+        localStorage.setItem(`tailor_wardrobe_${uid}`, JSON.stringify(starterItems))
+        localStorage.setItem(`tailor_recent_looks_${uid}`, JSON.stringify([]))
+        localStorage.setItem(`tailor_outfit_wear_log_${uid}`, JSON.stringify([]))
+        localStorage.setItem(`tailor_favorite_outfit_objects_${uid}`, JSON.stringify([]))
+      } catch { }
+    } else if (options?.saveToRegistry && !isPresetPersonaId(uid)) {
+      const includeStarter = options.includeStarterCloset ?? true
+      const initialWardrobe = includeStarter
+        ? buildStarterWardrobeForStyle(userToSet.preferredStyle)
+        : []
+      try {
+        localStorage.setItem(`tailor_wardrobe_${uid}`, JSON.stringify(initialWardrobe))
+        localStorage.setItem(`tailor_recent_looks_${uid}`, JSON.stringify([]))
+        localStorage.setItem(`tailor_outfit_wear_log_${uid}`, JSON.stringify([]))
+        localStorage.setItem(`tailor_favorite_outfit_objects_${uid}`, JSON.stringify([]))
+      } catch { }
+      upsertSavedAccount(userToSet, {
+        passwordHash: options.passwordHash,
+        includeStarterCloset: includeStarter,
+      })
+      refreshSavedAccounts()
+    }
+
+    setIsAuthenticated(true)
+    activateUserSession(userToSet)
+  }
+
   const logout = () => {
     setIsAuthenticated(false)
     setStylistNetworkErrorTriggered(false)
@@ -3207,57 +3317,57 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const switchUser = (personaId: PersonaId) => {
-    const selected = PRESET_PERSONAS[personaId]
+    const selected = isPresetPersonaId(personaId)
+      ? PRESET_PERSONAS[personaId]
+      : findAccountById(personaId)?.profile
     if (selected) {
-      setCurrentUser(selected)
-      setStylistNetworkErrorTriggered(false)
-      loadPersonaData(personaId)
-      const loadedOutfits = getOutfitsForUser(personaId)
-      setOutfits(loadedOutfits)
-      setTodayOutfitRecord(getStoredTodayOutfit(personaId))
-      const defaultDir =
-        DEFAULT_DIRECTION_FOR_PERSONA[personaId] || Object.keys(loadedOutfits)[0]
-      setSelectedDirection(
-        defaultDir in loadedOutfits
-          ? defaultDir
-          : Object.keys(loadedOutfits)[0],
-      )
-      if (!hasGpsWeatherRef.current && !hasLiveWeatherRef.current) {
-        setWeather({
-          ...(PERSONA_WEATHER[personaId] || PERSONA_WEATHER.eliora),
-          adviceSource: "preset",
-        })
-      } else {
-        setWeather((prev) =>
-          prev.adviceSource === "ai" && prev.ruleAdvice
-            ? { ...prev, advice: prev.ruleAdvice, adviceSource: "rule" }
-            : prev,
-        )
-      }
-      if (selected.accessibility.largeText) {
-        setFontScaleState("md")
-      }
-      setWornToday(false)
-      setOutfitHistory([])
+      activateUserSession(selected)
       showToast(
-        "Switched Persona",
+        "Switched Profile",
         `Active profile: ${selected.name} (${selected.roleTitle})`,
         "info",
       )
     }
   }
 
+  const deleteSavedAccount = (userId: string) => {
+    if (isPresetPersonaId(userId)) return
+    const target = findAccountById(userId)
+    removeSavedAccount(userId)
+    refreshSavedAccounts()
+    if (currentUser.id === userId) {
+      if (isAuthenticated) {
+        setIsAuthenticated(false)
+      }
+      setCurrentUser(PRESET_PERSONAS.eliora)
+    }
+    showToast(
+      "Account Removed",
+      target
+        ? `Removed local profile "${target.profile.name}" from this browser.`
+        : "Removed local profile from this browser.",
+      "info",
+    )
+  }
+
   const updateAccessibility = (
     key: keyof UserProfile["accessibility"],
     val: boolean,
   ) => {
-    setCurrentUser((prev) => ({
-      ...prev,
-      accessibility: {
-        ...prev.accessibility,
-        [key]: val,
-      },
-    }))
+    setCurrentUser((prev) => {
+      const next = {
+        ...prev,
+        accessibility: {
+          ...prev.accessibility,
+          [key]: val,
+        },
+      }
+      if (!isPresetPersonaId(next.id) && next.id !== "guest" && findAccountById(next.id)) {
+        upsertSavedAccount(next)
+        refreshSavedAccounts()
+      }
+      return next
+    })
     if (key === "largeText") {
       setFontScaleState(val ? "md" : "sm")
     }
@@ -3278,18 +3388,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const applyQuizResult = (result: QuizResult) => {
     const { derived } = result
-    setCurrentUser((prev) => ({
-      ...prev,
-      quizProfile: result,
-      accessibility: {
-        ...prev.accessibility,
-        highContrastColors: derived.ui.high_contrast_ui || derived.ui.color_names,
-        sensorySensitive: derived.filters.soft_fabric,
-      },
-      preferredStyle: derived.stylist.context
-        ? `${derived.stylist.context} · ${derived.color?.palette || "Custom"}`
-        : prev.preferredStyle,
-    }))
+    setCurrentUser((prev) => {
+      const next = {
+        ...prev,
+        quizProfile: result,
+        accessibility: {
+          ...prev.accessibility,
+          highContrastColors: derived.ui.high_contrast_ui || derived.ui.color_names,
+          sensorySensitive: derived.filters.soft_fabric,
+        },
+        preferredStyle: derived.stylist.context
+          ? `${derived.stylist.context} · ${derived.color?.palette || "Custom"}`
+          : prev.preferredStyle,
+      }
+      if (!isPresetPersonaId(next.id) && next.id !== "guest" && findAccountById(next.id)) {
+        upsertSavedAccount(next)
+        refreshSavedAccounts()
+      }
+      return next
+    })
 
     showToast(
       "Style Profile Applied",
@@ -3418,23 +3535,122 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const sendOutfitToLaundry = (itemNames: string[]) => {
+    const normalizedTargets = itemNames
+      .map((n) => n.trim().toLowerCase())
+      .filter(Boolean)
+    let movedCount = 0
+    let keptNonWashable = 0
+
     setWardrobe((prev) =>
       prev.map((wItem) => {
-        const matches = itemNames.some(
+        const lowerName = wItem.name.trim().toLowerCase()
+        const matches = normalizedTargets.some(
           (name) =>
-            name.toLowerCase().includes(wItem.name.toLowerCase()) ||
-            wItem.name.toLowerCase().includes(name.toLowerCase()),
+            name === lowerName ||
+            name.includes(lowerName) ||
+            lowerName.includes(name),
         )
-        if (matches) {
-          return { ...wItem, status: "dirty" }
+        if (!matches) return wItem
+        if (wItem.category === "Shoes" || wItem.category === "Accessories") {
+          keptNonWashable += 1
+          return wItem
         }
-        return wItem
+        if (wItem.status !== "dirty") {
+          movedCount += 1
+        }
+        return { ...wItem, status: "dirty" }
       }),
     )
+
+    if (movedCount > 0) {
+      showToast(
+        "Sent to Hamper",
+        keptNonWashable > 0
+          ? `Moved ${movedCount} worn garment${movedCount === 1 ? "" : "s"} to Laundry (shoes & accessories stay in closet).`
+          : `Moved ${movedCount} worn garment${movedCount === 1 ? "" : "s"} to your Laundry hamper.`,
+        "info",
+      )
+    } else {
+      showToast(
+        "Already in Hamper",
+        "Washable pieces from this look are already queued in Laundry.",
+        "info",
+      )
+    }
+  }
+
+  const setWardrobeItemsStatus = (
+    ids: number[],
+    status: "clean" | "dirty" | "washing",
+  ) => {
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
+    setWardrobe((prev) =>
+      prev.map((item) => (idSet.has(item.id) ? { ...item, status } : item)),
+    )
+  }
+
+  const washAllDirtyWardrobeItems = (): number => {
+    const queuedCount = wardrobe.filter(
+      (item) => item.status === "dirty" || item.status === "washing",
+    ).length
+    if (queuedCount === 0) return 0
+    setWardrobe((prev) =>
+      prev.map((item) =>
+        item.status === "dirty" || item.status === "washing"
+          ? { ...item, status: "clean" }
+          : item,
+      ),
+    )
     showToast(
-      "Sent to Laundry",
-      `${itemNames.length} item(s) marked for washing.`,
-      "info",
+      "Laundry Completed!",
+      `Washed ${queuedCount} piece${queuedCount === 1 ? "" : "s"} — back clean in your closet.`,
+      "success",
+    )
+    return queuedCount
+  }
+
+  const resetActiveDemoProfile = () => {
+    const pid = currentUser.id
+    stylistChatAbortRef.current?.abort()
+    setStylistChatSending(false)
+
+    if (isPresetPersonaId(pid)) {
+      const presetProfile = PRESET_PERSONAS[pid]
+      const perPersonaKeys = [
+        `tailor_wardrobe_${pid}`,
+        `tailor_recent_looks_${pid}`,
+        `tailor_outfit_wear_log_${pid}`,
+        `tailor_favorite_outfit_objects_${pid}`,
+        `tailor_today_outfit_${pid}`,
+        `tailor_custom_styles_${pid}`,
+        `tailor_stylist_chat_${pid}`,
+        `tailor_laundry_prefs_${pid}`,
+        `tailor_tryon_prefs_v2_${pid}`,
+      ]
+      for (const key of perPersonaKeys) {
+        try {
+          localStorage.removeItem(key)
+        } catch { }
+      }
+      activateUserSession(presetProfile)
+      const freshWardrobe = getWardrobeForPersona(pid)
+      const freshGreeting = [buildDefaultGreeting(presetProfile, freshWardrobe)]
+      setStylistChatMessages(freshGreeting)
+      showToast(
+        "Demo Profile Reset",
+        `${presetProfile.name}'s closet, hamper, and wear log are back to clean presentation defaults.`,
+        "success",
+      )
+      return
+    }
+
+    setWardrobe((prev) => prev.map((item) => ({ ...item, status: "clean" })))
+    setWornToday(false)
+    showToast(
+      "Closet Refreshed",
+      "All garments marked clean and ready for today.",
+      "success",
     )
   }
 
@@ -3860,6 +4076,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         toggleTheme,
         user: currentUser,
         isAuthenticated,
+        savedAccounts,
+        refreshSavedAccounts,
+        deleteSavedAccount,
         login,
         logout,
         switchUser,
@@ -3876,14 +4095,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         outfitWearCounts,
         logOutfitWorn,
         sendOutfitToLaundry,
+        setWardrobeItemsStatus,
+        washAllDirtyWardrobeItems,
+        resetActiveDemoProfile,
         notifications,
         showToast,
         dismissToast,
         outfits,
         selectedDirection,
         setSelectedDirection,
-        defaultDirection:
-          DEFAULT_DIRECTION_FOR_PERSONA[currentUser.id] || "pastel_goth",
+        defaultDirection: getDefaultDirectionForUser(currentUser),
         addCustomStyle,
         removeCustomStyle,
         currentOutfit,

@@ -1,4 +1,4 @@
-import { useEffect } from "react"
+import { type RefObject, useEffect, useRef, useState } from "react"
 import { createPortal } from "react-dom"
 import { Maximize2, MessageCircle, RotateCcw, Sparkles, X } from "lucide-react"
 import { useApp } from "../context/AppContext"
@@ -6,9 +6,11 @@ import { StylistChatView } from "../tabs/GeneratorTab"
 
 export function StylistChatDrawer({
   currentTab,
+  scrollContainerRef,
   onOpenFullTab,
 }: {
   currentTab: string
+  scrollContainerRef?: RefObject<HTMLElement | null>
   onOpenFullTab: () => void
 }) {
   const {
@@ -17,6 +19,32 @@ export function StylistChatDrawer({
     stylistChatSending,
     clearStylistChat,
   } = useApp()
+
+  const [compactFab, setCompactFab] = useState(false)
+  const lastScrollTopRef = useRef(0)
+
+  useEffect(() => {
+    setCompactFab(false)
+    lastScrollTopRef.current = 0
+  }, [currentTab])
+
+  useEffect(() => {
+    const el = scrollContainerRef?.current
+    if (!el) return
+    const onScroll = () => {
+      const y = el.scrollTop
+      if (y < 36) {
+        setCompactFab(false)
+      } else if (y > lastScrollTopRef.current + 10) {
+        setCompactFab(true)
+      } else if (y < lastScrollTopRef.current - 18) {
+        setCompactFab(false)
+      }
+      lastScrollTopRef.current = y
+    }
+    el.addEventListener("scroll", onScroll, { passive: true })
+    return () => el.removeEventListener("scroll", onScroll)
+  }, [scrollContainerRef, currentTab])
 
   useEffect(() => {
     if (!stylistDrawerOpen) return
@@ -36,15 +64,27 @@ export function StylistChatDrawer({
         <button
           type="button"
           onClick={() => setStylistDrawerOpen(true)}
-          aria-label="Open quick Stylist chat drawer"
-          className="fixed bottom-20 right-4 sm:right-[max(1rem,calc(50vw-250px))] z-40 h-11 px-3.5 rounded-full bg-card text-foreground border-2 border-pink shadow-xl shadow-pink/20 hover:scale-[1.03] active:scale-95 transition-all inline-flex items-center gap-1.5 cursor-pointer"
+          aria-label={compactFab ? "Open Stylist Chat" : undefined}
+          title="Open quick Stylist Chat"
+          className={`fixed bottom-[68px] right-4 sm:right-[max(1rem,calc(50vw-250px))] z-40 h-11 rounded-full bg-card/95 backdrop-blur-md text-foreground border-2 border-pink shadow-xl shadow-pink/20 hover:scale-[1.03] active:scale-95 transition-all inline-flex items-center justify-center cursor-pointer ${
+            compactFab ? "w-11 px-0" : "px-3.5 gap-1.5"
+          }`}
         >
           <span className="w-6 h-6 rounded-full bg-pink text-white flex items-center justify-center shrink-0">
             <MessageCircle className="w-3.5 h-3.5" />
           </span>
-          <span className="text-xs font-black tracking-tight">Stylist Chat</span>
+          {!compactFab && (
+            <span className="text-xs font-black tracking-tight whitespace-nowrap">
+              Stylist Chat
+            </span>
+          )}
           {stylistChatSending && (
-            <span aria-hidden="true" className="w-2 h-2 rounded-full bg-turquoise animate-ping" />
+            <span
+              aria-hidden="true"
+              className={`w-2 h-2 rounded-full bg-turquoise animate-ping ${
+                compactFab ? "absolute -top-0.5 -right-0.5" : ""
+              }`}
+            />
           )}
         </button>
       )}

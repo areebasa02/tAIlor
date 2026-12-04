@@ -1,4 +1,5 @@
-export type PersonaId = "eliora" | "ethan" | "jordan" | "josephine" | "areeba"
+export type PresetPersonaId = "eliora" | "ethan" | "jordan" | "josephine" | "areeba"
+export type PersonaId = PresetPersonaId | (string & {})
 
 export interface ColorStats {
   palette: string

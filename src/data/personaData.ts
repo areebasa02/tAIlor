@@ -1,5 +1,17 @@
-import type { PersonaId, RecentLook, WardrobeItem } from "../types"
+import type { PersonaId, PresetPersonaId, RecentLook, WardrobeItem } from "../types"
 import { THEME_COLORS } from "../types/theme"
+
+export const PRESET_PERSONA_IDS: readonly PresetPersonaId[] = [
+  "eliora",
+  "ethan",
+  "jordan",
+  "josephine",
+  "areeba",
+]
+
+export function isPresetPersonaId(id: string | undefined | null): id is PresetPersonaId {
+  return Boolean(id && (PRESET_PERSONA_IDS as readonly string[]).includes(id))
+}
 
 const getOffsetDay = (daysAgo: number) => {
   const d = new Date()
@@ -7,7 +19,7 @@ const getOffsetDay = (daysAgo: number) => {
   return d.toLocaleDateString("en-US", { weekday: "long" })
 }
 
-export const PERSONA_WARDROBES: Record<PersonaId, WardrobeItem[]> = {
+export const PERSONA_WARDROBES: Record<PresetPersonaId, WardrobeItem[]> = {
   eliora: [
     {
       id: 101,
@@ -2855,7 +2867,7 @@ export const PERSONA_WARDROBES: Record<PersonaId, WardrobeItem[]> = {
   ],
 }
 
-export const PERSONA_RECENT_LOOKS: Record<PersonaId, RecentLook[]> = {
+export const PERSONA_RECENT_LOOKS: Record<PresetPersonaId, RecentLook[]> = {
   eliora: [
     {
       id: "el-1",
@@ -3193,7 +3205,8 @@ export function ensureSeededTryOnItems(
   items: WardrobeItem[],
   personaId?: PersonaId,
 ): WardrobeItem[] {
-  const personaCatalog = personaId ? PERSONA_WARDROBES[personaId] || [] : []
+  const isPreset = isPresetPersonaId(personaId)
+  const personaCatalog = isPreset ? PERSONA_WARDROBES[personaId] || [] : []
   const allKnown = [
     ...personaCatalog,
     ...Object.values(PERSONA_WARDROBES).flat(),
@@ -3223,6 +3236,10 @@ export function ensureSeededTryOnItems(
     }
     return item
   })
+  // Only preset personas receive forced demo/try-on seed items; custom & guest users keep their exact closet.
+  if (!isPreset) {
+    return hydrated
+  }
   const requiredSeeds = [...personaCatalog, ...SEEDED_TRYON_ITEMS]
   const missing = requiredSeeds.filter(
     (seeded) =>
@@ -3236,10 +3253,12 @@ export function ensureSeededTryOnItems(
 }
 
 export function getWardrobeForPersona(personaId: PersonaId): WardrobeItem[] {
-  const base = PERSONA_WARDROBES[personaId] || PERSONA_WARDROBES.eliora
+  if (!isPresetPersonaId(personaId)) return []
+  const base = PERSONA_WARDROBES[personaId]
   return ensureSeededTryOnItems(base, personaId)
 }
 
 export function getRecentLooksForPersona(personaId: PersonaId): RecentLook[] {
-  return PERSONA_RECENT_LOOKS[personaId] || PERSONA_RECENT_LOOKS.eliora
+  if (!isPresetPersonaId(personaId)) return []
+  return PERSONA_RECENT_LOOKS[personaId]
 }

@@ -738,7 +738,7 @@ export function StylistChatView({
                 onClick={cycleVoice}
                 disabled={voiceState === "processing" || stylistChatSending}
                 aria-pressed={voiceState === "listening"}
-                aria-label="Voice input"
+                title="Voice input"
                 className={`inline-flex items-center gap-1 px-2.5 min-h-[32px] rounded-full text-[11px] font-bold border transition-all cursor-pointer ${
                   voiceState === "listening"
                     ? "bg-pink text-white border-pink animate-pulse"
@@ -774,8 +774,8 @@ export function StylistChatView({
               type="button"
               disabled={!composerText.trim() || stylistChatSending}
               onClick={() => void handleSend()}
-              aria-label="Send message to stylist"
-              className="min-h-[34px] px-3.5 py-1.5 rounded-xl text-xs font-black bg-pink text-white disabled:opacity-40 hover:brightness-110 active:scale-[0.98] transition-all inline-flex items-center gap-1.5 cursor-pointer"
+              aria-label={stylistChatSending ? "Thinking…" : "Send message to stylist"}
+              className="min-h-[34px] px-3.5 py-1.5 rounded-xl text-xs font-black enabled:bg-pink enabled:text-white disabled:bg-muted disabled:text-muted-foreground disabled:border disabled:border-border disabled:cursor-not-allowed hover:enabled:brightness-110 active:enabled:scale-[0.98] transition-all inline-flex items-center gap-1.5 cursor-pointer"
             >
               <span>{stylistChatSending ? "Thinking…" : "Send"}</span>
               <Send className="w-3.5 h-3.5" />

@@ -1,18 +1,11 @@
-import { useState } from "react"
+import { useEffect, useMemo, useState } from "react"
+import { Check, Sparkles, WashingMachine } from "lucide-react"
 import { useApp } from "../context/AppContext"
-import type { LaundryMachineProfile } from "../types"
+import { getGarmentEmoji } from "../lib/garmentCategories"
+import type { LaundryMachineProfile, WardrobeItem } from "../types"
 
 type LaundryView = "status" | "care" | "routine"
 type LaundryState = "clean" | "dirty" | "washing"
-
-interface LaundryLoad {
-  id: number
-  label: string
-  detail: string
-  icon: string
-  count: number
-  state: LaundryState
-}
 
 interface Hamper {
   id: number
@@ -20,7 +13,15 @@ interface Hamper {
   sorting: string
 }
 
-const INITIAL_HAMPERS: Hamper[] = [
+interface CustomQuickLoad {
+  id: number
+  label: string
+  detail: string
+  count: number
+  state: LaundryState
+}
+
+const DEFAULT_HAMPERS: Hamper[] = [
   { id: 1, name: "Everyday hamper", sorting: "Lights and colors together" },
   {
     id: 2,
@@ -29,141 +30,203 @@ const INITIAL_HAMPERS: Hamper[] = [
   },
 ]
 
-const INITIAL_LOADS: LaundryLoad[] = [
-  {
-    id: 1,
-    label: "Everyday colors",
-    detail: "Cold wash · 30 mins",
-    icon: "👕",
-    count: 5,
-    state: "dirty",
-  },
-  {
-    id: 2,
-    label: "Delicates & knitwear",
-    detail: "Hand wash / gentle cycle",
-    icon: "🧶",
-    count: 2,
-    state: "dirty",
-  },
-  {
-    id: 3,
-    label: "Work tops & blouses",
-    detail: "Cold gentle cycle · hang dry",
-    icon: "👚",
-    count: 4,
-    state: "clean",
-  },
-  {
-    id: 4,
-    label: "Denim & trousers",
-    detail: "Cold wash inside out",
-    icon: "👖",
-    count: 6,
-    state: "clean",
-  },
-  {
-    id: 5,
-    label: "Sneakers & shoes",
-    detail: "Spot clean only",
-    icon: "👟",
-    count: 3,
-    state: "clean",
-  },
-]
+const DEFAULT_MACHINE_PROFILE: LaundryMachineProfile = {
+  loaderType: "front",
+  waterTemp: "cold",
+  spinSpeed: "medium",
+  delicateMeshBag: true,
+  notes: "Spin max 800 RPM to protect knit fibers; gentle eco-detergent only.",
+}
 
 const STATE_META: Record<
   LaundryState,
   {
     label: string
-    color: string
     textClass: string
     bgClass: string
-    borderClass: string
   }
 > = {
   clean: {
     label: "Clean",
-    color: "var(--green)",
     textClass: "text-green",
     bgClass: "bg-green",
-    borderClass: "border-green/30",
   },
   dirty: {
     label: "In Hamper",
-    color: "var(--rose)",
     textClass: "text-rose",
     bgClass: "bg-rose",
-    borderClass: "border-rose/30",
   },
   washing: {
     label: "Washing…",
-    color: "var(--turquoise)",
     textClass: "text-turquoise",
     bgClass: "bg-turquoise",
-    borderClass: "border-turquoise/30",
   },
 }
 
-const CARE_ITEMS = [
-  [
-    "🧥",
-    "Teal trench coat",
-    "Cold gentle cycle (30°C) · hang dry · do not bleach · cool iron if needed",
-  ],
-  [
-    "👚",
-    "Magenta button-down",
-    "Cold wash with similar colors · low tumble or hang dry · avoid high heat",
-  ],
-  [
-    "🧶",
-    "Mint ribbed mock-neck",
-    "Hand wash cold or gentle wool cycle · reshape flat on towel · never wring",
-  ],
-  [
-    "👖",
-    "Camel wide trousers",
-    "Cold gentle cycle · hang dry to preserve drape · steam rather than iron",
-  ],
-]
+type CareSymbolId =
+  | "wash_30"
+  | "no_bleach"
+  | "tumble_low"
+  | "hang_dry"
+  | "iron_low"
+  | "no_dryclean"
 
-const LAUNDRY_SYMBOLS: { symbol: string; label: string; desc: string }[] = [
+function IsoCareSymbolIcon({ id }: { id: CareSymbolId }) {
+  const stroke = "currentColor"
+  switch (id) {
+    case "wash_30":
+      return (
+        <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" aria-hidden="true">
+          <path
+            d="M4.5 10.5L7.2 25h17.6l2.7-14.5"
+            stroke={stroke}
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M5.4 13.5c2.2 1.4 4.4 1.4 6.6 0 2.2-1.4 4.4-1.4 6.6 0 2.2 1.4 4.4 1.4 6.6 0"
+            stroke={stroke}
+            strokeWidth="1.7"
+            strokeLinecap="round"
+          />
+          <text
+            x="16"
+            y="22.6"
+            textAnchor="middle"
+            fill="currentColor"
+            fontSize="8.2"
+            fontWeight="800"
+            fontFamily="system-ui, sans-serif"
+          >
+            30°
+          </text>
+        </svg>
+      )
+    case "no_bleach":
+      return (
+        <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" aria-hidden="true">
+          <path
+            d="M16 6L27 25H5L16 6Z"
+            stroke={stroke}
+            strokeWidth="2.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M7 9l18 16M25 9L7 25"
+            stroke={stroke}
+            strokeWidth="2.1"
+            strokeLinecap="round"
+          />
+        </svg>
+      )
+    case "tumble_low":
+      return (
+        <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" aria-hidden="true">
+          <rect
+            x="5.5"
+            y="5.5"
+            width="21"
+            height="21"
+            rx="2.5"
+            stroke={stroke}
+            strokeWidth="2.1"
+          />
+          <circle cx="16" cy="16" r="7.5" stroke={stroke} strokeWidth="1.9" />
+          <circle cx="16" cy="16" r="2" fill="currentColor" />
+        </svg>
+      )
+    case "hang_dry":
+      return (
+        <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" aria-hidden="true">
+          <rect
+            x="5.5"
+            y="5.5"
+            width="21"
+            height="21"
+            rx="2.5"
+            stroke={stroke}
+            strokeWidth="2.1"
+          />
+          <path
+            d="M6.2 8.5c3 4.2 6.3 6.2 9.8 6.2s6.8-2 9.8-6.2"
+            stroke={stroke}
+            strokeWidth="1.9"
+            strokeLinecap="round"
+          />
+        </svg>
+      )
+    case "iron_low":
+      return (
+        <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" aria-hidden="true">
+          <path
+            d="M10 9.5h11.5l3.5 13H5.5c.8-5.2 4.2-8.5 9.8-8.5H23"
+            stroke={stroke}
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+          <circle cx="15.5" cy="18.3" r="1.9" fill="currentColor" />
+        </svg>
+      )
+    case "no_dryclean":
+      return (
+        <svg viewBox="0 0 32 32" className="w-6 h-6" fill="none" aria-hidden="true">
+          <circle cx="16" cy="16" r="9.5" stroke={stroke} strokeWidth="2.1" />
+          <path
+            d="M7 8l18 16M25 8L7 24"
+            stroke={stroke}
+            strokeWidth="2.1"
+            strokeLinecap="round"
+          />
+        </svg>
+      )
+  }
+}
+
+const LAUNDRY_SYMBOLS: { id: CareSymbolId; label: string; desc: string }[] = [
   {
-    symbol: "🫧 30°",
+    id: "wash_30",
     label: "Machine Wash Cold",
     desc: "Max 30°C (85°F). Protects colors, synthetics, and knits from shrinking.",
   },
   {
-    symbol: "△ ✕",
+    id: "no_bleach",
     label: "Do Not Bleach",
-    desc: "Chlorine bleach will dissolve rayon fibers and fade dyes.",
+    desc: "Chlorine bleach dissolves delicate fibers and fades dyes.",
   },
   {
-    symbol: "◻ ⊚",
+    id: "tumble_low",
     label: "Tumble Dry Low",
-    desc: "Gentle heat cycle only. Remove while slightly damp to prevent wrinkles.",
+    desc: "Gentle low-heat cycle. Remove slightly damp to prevent wrinkles.",
   },
   {
-    symbol: "▯ ||",
+    id: "hang_dry",
     label: "Line / Hang Dry",
-    desc: "Drip dry on hanger. Preserves wool, linen, and delicate shapes.",
+    desc: "Air dry on a padded hanger to preserve linen, wool, and drape.",
   },
   {
-    symbol: "☡ •",
+    id: "iron_low",
     label: "Low Iron (110°C)",
-    desc: "Steam gently or press with pressing cloth. High iron melts blends.",
+    desc: "Cool press or light steam. High heat can glaze silk and blends.",
   },
   {
-    symbol: "◯ ✕",
+    id: "no_dryclean",
     label: "Do Not Dry Clean",
-    desc: "Chemical solvents will break down the fabric coating or waterproofing.",
+    desc: "Harsh solvents can strip water-repellent coatings or elastane.",
   },
 ]
 
+function isDelicateGarment(item: WardrobeItem): boolean {
+  const hay = `${item.name} ${item.material || ""} ${item.careInstructions || ""}`.toLowerCase()
+  return /(silk|satin|velvet|wool|cashmere|merino|knit|linen|rayon|viscose|lace|hand wash|delicate|dry clean|tweed|boucl)/i.test(
+    hay,
+  )
+}
+
 function getLaundryRoutineAdvice(
   dirtyCount: number,
-  profile: LaundryMachineProfile
+  profile: LaundryMachineProfile,
 ): string {
   const loaderLabel =
     profile.loaderType === "front"
@@ -175,76 +238,219 @@ function getLaundryRoutineAdvice(
   const agitationHint =
     profile.loaderType === "top_agitator"
       ? "Use Delicate/Hand-Wash mode so the center post doesn't stretch knit collars."
-      : "Tumbling gently protects soft cotton, silk, and structured hems."
+      : "Gentle tumbling protects soft cotton, silk, and structured hems."
 
   const meshTip = profile.delicateMeshBag
     ? "Mesh bags enabled for knits and buttons."
     : "Consider enabling mesh wash bags to protect knits and fasteners."
 
   if (dirtyCount === 0) {
-    return `Hamper is empty! Your ${loaderLabel} is ready on ${profile.waterTemp} wash · ${profile.spinSpeed} spin. ${meshTip}`
+    return `Closet is 100% clean! Your ${loaderLabel} is set to ${profile.waterTemp} wash · ${profile.spinSpeed} spin. ${meshTip}`
   }
 
-  return `${dirtyCount} items queued for ${profile.waterTemp} water and ${profile.spinSpeed} spin in your ${loaderLabel}. ${agitationHint} ${meshTip}`
+  return `${dirtyCount} closet piece${dirtyCount === 1 ? "" : "s"} queued for ${profile.waterTemp} water and ${profile.spinSpeed} spin in your ${loaderLabel}. ${agitationHint} ${meshTip}`
 }
 
 export default function LaundryTab() {
-  const { showToast } = useApp()
+  const {
+    user,
+    wardrobe,
+    setWardrobeItemsStatus,
+    washAllDirtyWardrobeItems,
+    setRequestedTab,
+    showToast,
+  } = useApp()
+
+  const storageKey = `tailor_laundry_prefs_${user.id}`
+
   const [view, setView] = useState<LaundryView>("status")
-  const [loads, setLoads] = useState<LaundryLoad[]>(INITIAL_LOADS)
-  const [hampers, setHampers] = useState<Hamper[]>(INITIAL_HAMPERS)
+  const [hampers, setHampers] = useState<Hamper[]>(DEFAULT_HAMPERS)
+  const [quickLoads, setQuickLoads] = useState<CustomQuickLoad[]>([])
   const [routineEnabled, setRoutineEnabled] = useState(true)
-  const [openAction, setOpenAction] = useState<
-    "hamper" | "quick" | "symbols" | null
-  >(null)
+  const [openAction, setOpenAction] = useState<"hamper" | "quick" | null>(null)
   const [hamperName, setHamperName] = useState("")
   const [hamperSorting, setHamperSorting] = useState(
-    "Lights and colors together"
+    "Lights and colors together",
   )
   const [quickOccasion, setQuickOccasion] = useState("")
   const [quickCount, setQuickCount] = useState("1")
   const [quickDeadline, setQuickDeadline] = useState("Tonight")
-  const [machineProfile, setMachineProfile] = useState<LaundryMachineProfile>({
-    loaderType: "front",
-    waterTemp: "cold",
-    spinSpeed: "medium",
-    delicateMeshBag: true,
-    notes:
-      "Spin max 800 RPM to protect knit fibers; gentle eco-detergent only.",
-  })
+  const [machineProfile, setMachineProfile] = useState<LaundryMachineProfile>(
+    DEFAULT_MACHINE_PROFILE,
+  )
 
-  const cleanCount = loads
-    .filter((load) => load.state === "clean")
-    .reduce((sum, load) => sum + load.count, 0)
-  const dirtyCount = loads
-    .filter((load) => load.state === "dirty")
-    .reduce((sum, load) => sum + load.count, 0)
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(storageKey)
+      if (!raw) {
+        setHampers(DEFAULT_HAMPERS)
+        setQuickLoads([])
+        setMachineProfile(DEFAULT_MACHINE_PROFILE)
+        setRoutineEnabled(true)
+        return
+      }
+      const parsed = JSON.parse(raw) as {
+        hampers?: Hamper[]
+        quickLoads?: CustomQuickLoad[]
+        machineProfile?: LaundryMachineProfile
+        routineEnabled?: boolean
+      }
+      setHampers(
+        Array.isArray(parsed.hampers) && parsed.hampers.length > 0
+          ? parsed.hampers
+          : DEFAULT_HAMPERS,
+      )
+      setQuickLoads(Array.isArray(parsed.quickLoads) ? parsed.quickLoads : [])
+      setMachineProfile(parsed.machineProfile || DEFAULT_MACHINE_PROFILE)
+      setRoutineEnabled(parsed.routineEnabled ?? true)
+    } catch {
+      setHampers(DEFAULT_HAMPERS)
+      setQuickLoads([])
+      setMachineProfile(DEFAULT_MACHINE_PROFILE)
+      setRoutineEnabled(true)
+    }
+  }, [storageKey])
 
-  const updateState = (id: number, state: LaundryState) => {
-    setLoads((current) =>
-      current.map((load) => (load.id === id ? { ...load, state } : load))
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        storageKey,
+        JSON.stringify({ hampers, quickLoads, machineProfile, routineEnabled }),
+      )
+    } catch { }
+  }, [storageKey, hampers, quickLoads, machineProfile, routineEnabled])
+
+  const cleanCount = wardrobe.filter(
+    (i) => i.status !== "dirty" && i.status !== "washing",
+  ).length
+  const queuedClosetItems = useMemo(
+    () =>
+      wardrobe.filter((i) => i.status === "dirty" || i.status === "washing"),
+    [wardrobe],
+  )
+  const quickDirtyCount = quickLoads
+    .filter((q) => q.state !== "clean")
+    .reduce((sum, q) => sum + q.count, 0)
+  const totalQueuedCount = queuedClosetItems.length + quickDirtyCount
+
+  const closetGroups = useMemo(() => {
+    const washable = wardrobe.filter(
+      (i) => i.category !== "Shoes" && i.category !== "Accessories",
     )
-    const target = loads.find((l) => l.id === id)
-    if (target) {
-      showToast(
-        "Load Updated",
-        `${target.label} marked as ${STATE_META[state].label}.`,
-        "info"
+    const delicates = washable.filter((i) => isDelicateGarment(i))
+    const delicateIds = new Set(delicates.map((i) => i.id))
+    const everydayTops = washable.filter(
+      (i) =>
+        !delicateIds.has(i.id) &&
+        (i.category === "Tops" || i.category === "Full Body"),
+    )
+    const bottoms = washable.filter(
+      (i) => !delicateIds.has(i.id) && i.category === "Bottoms",
+    )
+    const outerwear = washable.filter(
+      (i) => !delicateIds.has(i.id) && i.category === "Outerwear",
+    )
+
+    const rawGroups = [
+      {
+        id: "everyday",
+        label: "Everyday cottons & tees",
+        detail: "Cold wash · tumble low",
+        icon: "👕",
+        items: everydayTops,
+      },
+      {
+        id: "delicates",
+        label: "Delicates, silk & knitwear",
+        detail: "Mesh bag · gentle cold · lay flat / hang dry",
+        icon: "🧶",
+        items: delicates,
+      },
+      {
+        id: "bottoms",
+        label: "Denim & tailored trousers",
+        detail: "Cold wash inside out · hang dry",
+        icon: "👖",
+        items: bottoms,
+      },
+      {
+        id: "outerwear",
+        label: "Outerwear & structured layers",
+        detail: "Spot refresh or gentle cycle · air dry",
+        icon: "🧥",
+        items: outerwear,
+      },
+    ].filter((g) => g.items.length > 0)
+
+    return rawGroups.map((group) => {
+      const dirtyInGroup = group.items.filter((i) => i.status === "dirty").length
+      const washingInGroup = group.items.filter(
+        (i) => i.status === "washing",
+      ).length
+      const state: LaundryState =
+        washingInGroup > 0
+          ? "washing"
+          : dirtyInGroup > 0
+            ? "dirty"
+            : "clean"
+      return {
+        ...group,
+        dirtyInGroup,
+        washingInGroup,
+        state,
+      }
+    })
+  }, [wardrobe])
+
+  const careNoteItems = useMemo(() => {
+    const prioritized = [...wardrobe].sort((a, b) => {
+      const aQueued = a.status === "dirty" || a.status === "washing" ? 1 : 0
+      const bQueued = b.status === "dirty" || b.status === "washing" ? 1 : 0
+      if (aQueued !== bQueued) return bQueued - aQueued
+      if (a.favorite !== b.favorite) return a.favorite ? -1 : 1
+      return b.worn - a.worn
+    })
+    return prioritized.filter((i) => Boolean(i.careInstructions)).slice(0, 10)
+  }, [wardrobe])
+
+  const handleGroupStateChange = (
+    groupLabel: string,
+    items: WardrobeItem[],
+    nextState: LaundryState,
+  ) => {
+    if (items.length === 0) return
+    if (nextState === "washing") {
+      const targetIds = items
+        .filter((i) => i.status === "dirty" || i.status === "washing")
+        .map((i) => i.id)
+      const idsToUpdate =
+        targetIds.length > 0 ? targetIds : items.map((i) => i.id)
+      setWardrobeItemsStatus(idsToUpdate, "washing")
+    } else {
+      setWardrobeItemsStatus(
+        items.map((i) => i.id),
+        nextState,
       )
     }
+    showToast(
+      "Load Updated",
+      `${groupLabel} marked as ${STATE_META[nextState].label}.`,
+      "info",
+    )
   }
 
-  const handleWashAllDirty = () => {
-    setLoads((current) =>
-      current.map((load) =>
-        load.state === "dirty" ? { ...load, state: "clean" } : load
-      )
-    )
-    showToast(
-      "Laundry Completed!",
-      `Moved ${dirtyCount} dirty pieces to clean wardrobe.`,
-      "success"
-    )
+  const handleWashAll = () => {
+    const washedCloset = washAllDirtyWardrobeItems()
+    if (quickDirtyCount > 0) {
+      setQuickLoads((prev) => prev.map((q) => ({ ...q, state: "clean" })))
+      if (washedCloset === 0) {
+        showToast(
+          "Laundry Completed!",
+          `Completed ${quickDirtyCount} quick-wash item${quickDirtyCount === 1 ? "" : "s"}.`,
+          "success",
+        )
+      }
+    }
   }
 
   const addHamper = () => {
@@ -261,12 +467,11 @@ export default function LaundryTab() {
   const addQuickLoad = () => {
     if (!quickOccasion.trim()) return
     const newCount = Math.max(1, Number.parseInt(quickCount, 10) || 1)
-    setLoads((current) => [
+    setQuickLoads((current) => [
       {
         id: Date.now(),
         label: quickOccasion.trim(),
         detail: `Quick Load · needed ${quickDeadline.toLowerCase()}`,
-        icon: "⚡",
         count: newCount,
         state: "dirty",
       },
@@ -274,8 +479,8 @@ export default function LaundryTab() {
     ])
     showToast(
       "Quick Load Queued",
-      `Added ${newCount} item(s) needed for ${quickDeadline}.`,
-      "info"
+      `Added ${newCount} item${newCount === 1 ? "" : "s"} needed for ${quickDeadline}.`,
+      "info",
     )
     setQuickOccasion("")
     setQuickCount("1")
@@ -293,7 +498,7 @@ export default function LaundryTab() {
           Laundry &amp; Care
         </h1>
         <p className="text-xs mt-0.5 text-muted-foreground leading-snug">
-          Track hampers, dirty clothes, and washing tags.
+          Synced live with {user.name.split(" ")[0]}&apos;s {wardrobe.length}-piece closet.
         </p>
       </div>
 
@@ -353,11 +558,11 @@ export default function LaundryTab() {
             </button>
             <button
               type="button"
-              onClick={handleWashAllDirty}
-              disabled={dirtyCount === 0}
+              onClick={handleWashAll}
+              disabled={totalQueuedCount === 0}
               className="min-h-[42px] rounded-xl px-2 py-2 text-xs font-black leading-tight border-2 border-[#0D0F18]/20 transition-all active:scale-98 disabled:opacity-40 bg-green text-white hover:brightness-110 shadow-md shadow-green/20 cursor-pointer"
             >
-              <span aria-hidden="true">✓ </span>Wash ({dirtyCount})
+              <span aria-hidden="true">✓ </span>Wash ({totalQueuedCount})
             </button>
           </div>
 
@@ -416,14 +621,14 @@ export default function LaundryTab() {
                   Priority Quick Wash
                 </h2>
                 <p className="text-xs text-muted-foreground">
-                  Need clothes clean by tonight or tomorrow?
+                  Need extra items clean by tonight or tomorrow?
                 </p>
               </div>
               <input
                 aria-label="Quick load occasion"
                 value={quickOccasion}
                 onChange={(event) => setQuickOccasion(event.target.value)}
-                placeholder="e.g. Thursday Dinner"
+                placeholder="e.g. Presentation Morning"
                 className="w-full min-h-[42px] rounded-xl px-3.5 py-2 text-xs font-semibold outline-none bg-card text-foreground border-2 border-border focus:border-turquoise transition-colors"
               />
               <div className="grid grid-cols-2 gap-2">
@@ -459,10 +664,10 @@ export default function LaundryTab() {
             </div>
           )}
 
-          {/* Clean vs Dirty Overview Badges */}
+          {/* Clean vs Dirty Overview Badges (Synced 1:1 with Closet & Profile) */}
           <div className="grid grid-cols-2 gap-2.5">
             <div className="rounded-2xl p-3 border-2 border-green/50 bg-green/10 flex items-center gap-2.5">
-              <p className="text-2xl font-black text-green leading-none shrink-0">
+              <p className="text-2xl font-black text-green leading-none shrink-0 tabular-nums">
                 {cleanCount}
               </p>
               <div className="min-w-0">
@@ -475,8 +680,8 @@ export default function LaundryTab() {
               </div>
             </div>
             <div className="rounded-2xl p-3 border-2 border-rose/50 bg-rose/10 flex items-center gap-2.5">
-              <p className="text-2xl font-black text-rose leading-none shrink-0">
-                {dirtyCount}
+              <p className="text-2xl font-black text-rose leading-none shrink-0 tabular-nums">
+                {queuedClosetItems.length}
               </p>
               <div className="min-w-0">
                 <p className="text-xs font-extrabold text-foreground leading-tight">
@@ -488,6 +693,189 @@ export default function LaundryTab() {
               </div>
             </div>
           </div>
+
+          {/* Live Hamper Queue (Closet Garments Sent from Today / Closet) */}
+          {queuedClosetItems.length === 0 ? (
+            <div className="lumina-card rounded-2xl p-3.5 flex items-center justify-between gap-3 border-green/35 bg-green/6">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-9 h-9 rounded-xl bg-green/15 text-green flex items-center justify-center shrink-0">
+                  <Check className="w-4 h-4" strokeWidth={2.5} />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-extrabold text-foreground leading-snug">
+                    Hamper is empty — all {wardrobe.length} pieces clean!
+                  </p>
+                  <p className="text-[11px] text-muted-foreground leading-snug mt-0.5">
+                    Wear an outfit on Today and tap Hamper, or queue a load below.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRequestedTab("home")}
+                className="min-h-[34px] px-2.5 rounded-xl text-[11px] font-bold border border-border bg-card text-foreground hover:border-turquoise shrink-0 cursor-pointer"
+              >
+                Today →
+              </button>
+            </div>
+          ) : (
+            <div className="lumina-card rounded-2xl p-3 space-y-2.5 border-rose/40">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold uppercase tracking-wider text-rose inline-flex items-center gap-1.5">
+                  <WashingMachine className="w-3.5 h-3.5" />
+                  Hamper Queue ({queuedClosetItems.length})
+                </span>
+                <button
+                  type="button"
+                  onClick={handleWashAll}
+                  className="min-h-[28px] px-2.5 rounded-full text-[11px] font-bold bg-green text-white hover:brightness-110 cursor-pointer"
+                >
+                  Mark All Clean
+                </button>
+              </div>
+
+              <div className="divide-y divide-border">
+                {queuedClosetItems.map((item) => {
+                  const status: LaundryState =
+                    item.status === "washing" ? "washing" : "dirty"
+                  return (
+                    <div
+                      key={item.id}
+                      className="py-2 flex items-center justify-between gap-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        {item.imageData ? (
+                          <img
+                            src={item.imageData}
+                            alt={item.name}
+                            className="w-10 h-10 rounded-xl object-contain bg-muted p-1 border border-border shrink-0"
+                          />
+                        ) : (
+                          <div className="w-10 h-10 rounded-xl bg-muted border border-border flex items-center justify-center text-base shrink-0">
+                            {getGarmentEmoji(item.category, item.name)}
+                          </div>
+                        )}
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-foreground truncate">
+                            {item.name}
+                          </p>
+                          <p className="text-[10.5px] text-muted-foreground truncate">
+                            {item.careInstructions || "Cold gentle wash"}
+                          </p>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          aria-pressed={status === "washing"}
+                          onClick={() =>
+                            setWardrobeItemsStatus(
+                              [item.id],
+                              status === "washing" ? "dirty" : "washing",
+                            )
+                          }
+                          className={`min-h-[30px] px-2 rounded-lg text-[10.5px] font-bold border cursor-pointer ${
+                            status === "washing"
+                              ? "bg-turquoise text-[#0D0F18] border-[#0D0F18]/20"
+                              : "bg-muted text-foreground border-border hover:border-turquoise"
+                          }`}
+                        >
+                          {status === "washing" ? "Washing" : "Wash"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWardrobeItemsStatus([item.id], "clean")
+                            showToast(
+                              "Returned to Closet",
+                              `${item.name} is clean and ready to wear.`,
+                              "success",
+                            )
+                          }}
+                          className="min-h-[30px] px-2 rounded-lg text-[10.5px] font-bold bg-green/14 text-green border border-green/35 hover:bg-green/22 cursor-pointer"
+                        >
+                          Clean
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Custom Priority Quick Loads (if added) */}
+          {quickLoads.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-xs font-extrabold uppercase tracking-wider text-turquoise inline-flex items-center gap-1">
+                <Sparkles className="w-3.5 h-3.5" />
+                Priority Quick Loads
+              </span>
+              {quickLoads.map((q) => {
+                const meta = STATE_META[q.state]
+                return (
+                  <div
+                    key={q.id}
+                    className="rounded-2xl p-3 space-y-2 border-2 border-turquoise/40 bg-card"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold text-foreground">
+                          ⚡ {q.label}
+                        </p>
+                        <p className="text-[11px] text-muted-foreground">
+                          {q.count} item{q.count === 1 ? "" : "s"} · {q.detail}
+                        </p>
+                      </div>
+                      <span className={`text-xs font-black ${meta.textClass}`}>
+                        {meta.label}
+                      </span>
+                    </div>
+                    <div
+                      role="group"
+                      aria-label={`Set status for ${q.label}`}
+                      className="grid grid-cols-3 gap-2"
+                    >
+                      {(["dirty", "washing", "clean"] as LaundryState[]).map(
+                        (st) => {
+                          const stateStyle = STATE_META[st]
+                          const isCurrent = q.state === st
+                          return (
+                            <button
+                              key={st}
+                              type="button"
+                              aria-pressed={isCurrent}
+                              onClick={() =>
+                                setQuickLoads((prev) =>
+                                  prev.map((item) =>
+                                    item.id === q.id
+                                      ? { ...item, state: st }
+                                      : item,
+                                  ),
+                                )
+                              }
+                              className={`min-h-[34px] py-1.5 rounded-xl text-xs font-extrabold transition-all border-2 cursor-pointer ${
+                                isCurrent
+                                  ? `${stateStyle.bgClass} ${
+                                      st === "washing"
+                                        ? "text-[#0D0F18] border-[#0D0F18]/25"
+                                        : "text-white border-[#0D0F18]/20 dark:border-white/25"
+                                    }`
+                                  : "bg-muted text-foreground border-border hover:border-turquoise"
+                              }`}
+                            >
+                              {stateStyle.label}
+                            </button>
+                          )
+                        },
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
 
           {/* Hampers List */}
           <div
@@ -524,17 +912,18 @@ export default function LaundryTab() {
             </div>
           </div>
 
-          {/* Loads List */}
+          {/* Closet Care Loads List */}
           <div className="space-y-2">
             <span className="text-xs font-extrabold uppercase tracking-wider text-foreground block">
-              Laundry Loads
+              Closet Loads by Care Type
             </span>
             <div className="grid grid-cols-1 gap-2.5">
-              {loads.map((load) => {
-                const meta = STATE_META[load.state]
+              {closetGroups.map((group) => {
+                const meta = STATE_META[group.state]
+                const queuedInGroup = group.dirtyInGroup + group.washingInGroup
                 return (
                   <div
-                    key={load.id}
+                    key={group.id}
                     className="rounded-2xl p-3 space-y-2.5 border-2 shadow-sm border-border bg-card"
                   >
                     <div className="flex items-center gap-2.5">
@@ -542,14 +931,19 @@ export default function LaundryTab() {
                         aria-hidden="true"
                         className="w-9 h-9 rounded-xl border-2 border-border flex items-center justify-center text-base shrink-0 bg-muted"
                       >
-                        {load.icon}
+                        {group.icon}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-extrabold text-foreground leading-snug">
-                          {load.label}
+                          {group.label}
                         </p>
                         <p className="text-xs font-medium text-muted-foreground leading-snug">
-                          {load.count} items · {load.detail}
+                          {group.items.length} piece
+                          {group.items.length === 1 ? "" : "s"}
+                          {queuedInGroup > 0
+                            ? ` (${queuedInGroup} queued)`
+                            : " (all clean)"}{" "}
+                          · {group.detail}
                         </p>
                       </div>
                       <span
@@ -561,19 +955,25 @@ export default function LaundryTab() {
 
                     <div
                       role="group"
-                      aria-label={`Set status for ${load.label}`}
+                      aria-label={`Set status for ${group.label}`}
                       className="grid grid-cols-3 gap-2"
                     >
                       {(["dirty", "washing", "clean"] as LaundryState[]).map(
                         (state) => {
                           const stateStyle = STATE_META[state]
-                          const isCurrent = load.state === state
+                          const isCurrent = group.state === state
                           return (
                             <button
                               key={state}
                               type="button"
                               aria-pressed={isCurrent}
-                              onClick={() => updateState(load.id, state)}
+                              onClick={() =>
+                                handleGroupStateChange(
+                                  group.label,
+                                  group.items,
+                                  state,
+                                )
+                              }
                               className={`min-h-[38px] py-2 rounded-xl text-xs font-extrabold transition-all border-2 cursor-pointer ${
                                 isCurrent
                                   ? `${stateStyle.bgClass} ${
@@ -587,7 +987,7 @@ export default function LaundryTab() {
                               {stateStyle.label}
                             </button>
                           )
-                        }
+                        },
                       )}
                     </div>
                   </div>
@@ -598,28 +998,25 @@ export default function LaundryTab() {
         </div>
       )}
 
-      {/* Care Guide & Interactive Symbol Decoder */}
+      {/* Care Guide & Authentic ISO Symbol Decoder */}
       {view === "care" && (
         <div className="space-y-4">
           <div className="rounded-3xl p-4 border-2 border-turquoise/50 bg-turquoise/10">
             <p className="text-xs font-extrabold text-foreground">
-              🔍 Care Tag Decoder
+              Care Tag Symbol Guide
             </p>
             <p className="text-xs text-muted-foreground mt-0.5">
-              Plain-English rules for common laundry symbols:
+              Standard textile care icons translated into plain English:
             </p>
 
             <div className="grid grid-cols-1 min-[340px]:grid-cols-2 gap-2.5 mt-3">
               {LAUNDRY_SYMBOLS.map((sym) => (
                 <div
-                  key={sym.label}
+                  key={sym.id}
                   className="p-3 rounded-2xl bg-card border-2 border-border space-y-1.5 shadow-2xs"
                 >
-                  <div
-                    aria-hidden="true"
-                    className="w-fit min-w-[44px] h-10 px-2.5 rounded-xl bg-muted border-2 border-border flex items-center justify-center font-mono text-xs font-black text-dark-teal dark:text-turquoise"
-                  >
-                    {sym.symbol}
+                  <div className="w-11 h-10 rounded-xl bg-muted border-2 border-border flex items-center justify-center text-dark-teal dark:text-turquoise">
+                    <IsoCareSymbolIcon id={sym.id} />
                   </div>
                   <p className="text-xs min-[380px]:text-[13px] font-extrabold text-foreground leading-snug">
                     {sym.label}
@@ -632,25 +1029,48 @@ export default function LaundryTab() {
             </div>
           </div>
 
-          <span className="text-xs font-extrabold uppercase tracking-wider text-foreground block">
-            Saved Care Notes
-          </span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
+              Closet Garment Care Notes
+            </span>
+            <span className="text-[11px] font-semibold text-muted-foreground">
+              From {user.name.split(" ")[0]}&apos;s closet
+            </span>
+          </div>
 
           <div className="space-y-2.5">
-            {CARE_ITEMS.map(([icon, item, care]) => (
+            {careNoteItems.map((item) => (
               <div
-                key={item}
-                className="flex gap-3 rounded-2xl p-3.5 border-2 border-border bg-card"
+                key={item.id}
+                className="flex items-center gap-3 rounded-2xl p-3 border-2 border-border bg-card"
               >
-                <span className="text-2xl" aria-hidden="true">
-                  {icon}
-                </span>
-                <div className="min-w-0">
-                  <p className="text-sm font-extrabold text-foreground">
-                    {item}
-                  </p>
-                  <p className="text-xs mt-1 leading-relaxed text-muted-foreground">
-                    {care}
+                {item.imageData ? (
+                  <img
+                    src={item.imageData}
+                    alt={item.name}
+                    className="w-11 h-11 rounded-xl object-contain bg-muted p-1 border border-border shrink-0"
+                  />
+                ) : (
+                  <span
+                    className="w-11 h-11 rounded-xl bg-muted border border-border flex items-center justify-center text-xl shrink-0"
+                    aria-hidden="true"
+                  >
+                    {getGarmentEmoji(item.category, item.name)}
+                  </span>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold text-foreground truncate">
+                      {item.name}
+                    </p>
+                    {item.material && (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-muted text-muted-foreground shrink-0 max-w-[9rem] truncate">
+                        {item.material}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs mt-0.5 leading-relaxed text-muted-foreground">
+                    {item.careInstructions}
                   </p>
                 </div>
               </div>
@@ -884,7 +1304,7 @@ export default function LaundryTab() {
                 <span aria-hidden="true">✦ </span>Care Tip
               </p>
               <p className="text-xs text-foreground leading-relaxed">
-                {getLaundryRoutineAdvice(dirtyCount, machineProfile)}
+                {getLaundryRoutineAdvice(queuedClosetItems.length, machineProfile)}
               </p>
             </div>
 
@@ -894,7 +1314,7 @@ export default function LaundryTab() {
                 showToast(
                   "Washer Profile Saved",
                   `Updated settings for ${machineProfile.loaderType.replace("_", " ")} (${machineProfile.waterTemp} wash).`,
-                  "success"
+                  "success",
                 )
               }
               className="w-full min-h-[46px] py-2.5 rounded-xl text-sm font-black bg-turquoise text-[#0D0F18] border-2 border-[#0D0F18]/25 hover:brightness-105 transition-all shadow-sm cursor-pointer"
@@ -932,7 +1352,7 @@ export default function LaundryTab() {
                     `Sunday wash routine ${
                       !routineEnabled ? "enabled" : "disabled"
                     }.`,
-                    "info"
+                    "info",
                   )
                 }}
                 className={`w-12 h-7 rounded-full p-0.5 border-2 transition-colors shrink-0 cursor-pointer ${

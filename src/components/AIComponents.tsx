@@ -857,7 +857,7 @@ export function UserControlBar({
           type="button"
           onClick={onRegenerate}
           aria-pressed={mode === "regenerating"}
-          aria-label="Generate new look"
+          aria-label="Shuffle outfit"
           className={`min-h-[38px] py-1.5 px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 border transition-all cursor-pointer ${
             mode === "regenerating"
               ? "bg-turquoise text-accent-foreground border-turquoise"
@@ -875,7 +875,7 @@ export function UserControlBar({
           type="button"
           onClick={onFavorite}
           aria-pressed={isFavorite}
-          aria-label={isFavorite ? "Remove outfit from favorites" : "Add outfit to favorites"}
+          aria-label={isFavorite ? "Saved outfit — remove from favorites" : "Save outfit to favorites"}
           className={`min-h-[38px] py-1.5 px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 border transition-all cursor-pointer active:scale-95 ${
             isFavorite
               ? "bg-pink/12 text-pink border-pink/45"
@@ -893,7 +893,7 @@ export function UserControlBar({
           <button
             type="button"
             onClick={onTryOn}
-            aria-label="Try this outfit on"
+            aria-label="Try On outfit"
             className="min-h-[38px] py-1.5 px-1.5 rounded-xl text-[11px] font-semibold flex items-center justify-center gap-1 border bg-muted/60 text-foreground border-border hover:border-turquoise/60 hover:text-turquoise transition-all active:scale-95 cursor-pointer"
           >
             <ScanFace className="w-3.5 h-3.5 shrink-0 text-turquoise" strokeWidth={2} />
