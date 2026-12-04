@@ -492,7 +492,9 @@ export default function LoginScreen() {
                     </label>
                     <input
                       id="login-email"
+                      name="email"
                       type="email"
+                      autoComplete="email"
                       required
                       value={email}
                       onChange={(e) => {
@@ -529,7 +531,9 @@ export default function LoginScreen() {
                       <input
                         ref={passwordInputRef}
                         id="login-password"
+                        name="password"
                         type={showPassword ? "text" : "password"}
+                        autoComplete="current-password"
                         value={password}
                         onChange={(e) => {
                           setPassword(e.target.value)
@@ -598,7 +602,9 @@ export default function LoginScreen() {
                     </label>
                     <input
                       id="signup-name"
+                      name="name"
                       type="text"
+                      autoComplete="name"
                       required
                       value={name}
                       onChange={(e) => {
@@ -624,7 +630,9 @@ export default function LoginScreen() {
                     </label>
                     <input
                       id="signup-email"
+                      name="email"
                       type="email"
+                      autoComplete="email"
                       required
                       value={email}
                       onChange={(e) => {
@@ -651,7 +659,9 @@ export default function LoginScreen() {
                     <div className="relative">
                       <input
                         id="signup-password"
+                        name="new-password"
                         type={showSignupPassword ? "text" : "password"}
+                        autoComplete="new-password"
                         value={signupPassword}
                         onChange={(e) => setSignupPassword(e.target.value)}
                         placeholder="Leave blank for 1-click local sign in"

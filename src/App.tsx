@@ -218,6 +218,16 @@ function MainApp() {
   const userMenuRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
+    if (!isAuthenticated) {
+      setTab("home")
+      setUserMenuOpen(false)
+      setAssistSheetOpen(false)
+      setNotifPanelOpen(false)
+      setHelpOpen(false)
+    }
+  }, [isAuthenticated])
+
+  useEffect(() => {
     if (requestedTab) {
       setTab(requestedTab)
       setRequestedTab(null)
