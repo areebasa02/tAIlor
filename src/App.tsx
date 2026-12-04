@@ -337,6 +337,14 @@ function MainApp() {
   const activeScalePct =
     SCALE_OPTIONS.find((s) => s.id === fontScale)?.pct || "100%"
 
+  const hamperCount = wardrobe.filter((i) => i.status === "dirty").length
+  const washingCount = wardrobe.filter((i) => i.status === "washing").length
+  const unwornExactCount = wardrobe.filter((i) => i.worn === 0).length
+  const rarelyWornCount = wardrobe.filter((i) => i.worn < 5).length
+  const shortWeatherCity = weather.city.split(",")[0] || weather.city
+  const activeInsightsCount =
+    1 + (hamperCount + washingCount > 0 ? 1 : 0) + (rarelyWornCount > 0 ? 1 : 0)
+
   if (!isAuthenticated) {
     return <LoginScreen />
   }
@@ -553,7 +561,7 @@ function MainApp() {
                       <span>Daily Insights</span>
                     </span>
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#FFCB44] text-[#0F172A]">
-                      3
+                      {activeInsightsCount}
                     </span>
                   </button>
 
@@ -816,36 +824,51 @@ function MainApp() {
           }
         >
           <div className="space-y-3">
-            <div className="p-3.5 rounded-2xl bg-muted/60 border border-border space-y-1">
+            <div className="p-3.5 rounded-2xl bg-muted/60 border border-border space-y-1.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-green inline-flex items-center gap-1.5">
                 <WashingMachine className="w-3.5 h-3.5" />
-                Laundry Notice
+                Laundry Status
               </span>
               <p className="text-xs text-foreground leading-relaxed">
-                Everyday colors hamper has 5 pieces. A small cold wash before
-                Friday keeps your favorites ready.
+                {hamperCount + washingCount === 0
+                  ? `All ${wardrobe.length} pieces in ${user.name.split(" ")[0]}'s closet are clean and ready to wear.`
+                  : `${hamperCount} piece${hamperCount === 1 ? "" : "s"} in hamper${washingCount > 0 ? ` and ${washingCount} washing` : ""}. Open Laundry to run a quick wash cycle.`}
               </p>
+              {hamperCount + washingCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNotifPanelOpen(false)
+                    handleSelectTab("laundry")
+                  }}
+                  className="text-[11px] font-bold text-turquoise hover:underline cursor-pointer"
+                >
+                  Open Laundry ({hamperCount + washingCount}) →
+                </button>
+              )}
             </div>
 
             <div className="p-3.5 rounded-2xl bg-muted/60 border border-border space-y-1">
               <span className="text-[10px] font-bold uppercase tracking-wider text-turquoise inline-flex items-center gap-1.5">
                 <CloudSun className="w-3.5 h-3.5" />
-                Climate Update
+                Climate Update · {shortWeatherCity} ({weather.temp})
               </span>
               <p className="text-xs text-foreground leading-relaxed">
-                Mild forecast today. Layered tops and breathable trousers stay
-                comfortable indoors and outdoors.
+                {weather.advice}
               </p>
             </div>
 
-            <div className="p-3.5 rounded-2xl bg-muted/60 border border-border space-y-1">
+            <div className="p-3.5 rounded-2xl bg-muted/60 border border-border space-y-1.5">
               <span className="text-[10px] font-bold uppercase tracking-wider text-gold inline-flex items-center gap-1.5">
                 <Sparkles className="w-3.5 h-3.5" />
                 Rediscovery Tip
               </span>
               <p className="text-xs text-foreground leading-relaxed">
-                You have unworn pieces in your wardrobe! Tap Ask AI to surface
-                fresh pairings.
+                {rarelyWornCount === 0
+                  ? "Every piece in your closet is getting steady rotation!"
+                  : unwornExactCount > 0
+                    ? `You have ${unwornExactCount} unworn piece${unwornExactCount === 1 ? "" : "s"} and ${rarelyWornCount} worn under 5× — Ask AI prioritizes them first.`
+                    : `You have ${rarelyWornCount} rarely worn piece${rarelyWornCount === 1 ? "" : "s"} (under 5× worn) ready for fresh pairings in Ask AI.`}
               </p>
             </div>
           </div>
@@ -927,7 +950,7 @@ function MainApp() {
           ref={mainRef}
           id="main-content"
           tabIndex={-1}
-          className="flex-1 min-h-0 overflow-y-auto pt-1 pb-4 focus:outline-none"
+          className="flex-1 min-h-0 overflow-y-auto pt-1 pb-20 focus:outline-none"
         >
           <TabErrorBoundary resetKey={tab}>
             <div key={tab} className="tab-fade-enter">
@@ -1019,6 +1042,7 @@ function MainApp() {
 
         <StylistChatDrawer
           currentTab={tab}
+          scrollContainerRef={mainRef}
           onOpenFullTab={() => handleSelectTab("generator")}
         />
         <StylistMemoryModal />

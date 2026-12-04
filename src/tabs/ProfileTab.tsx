@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, LogOut, Sparkles, Trash2 } from "lucide-react"
+import { ArrowLeft, LogOut, RotateCcw, Sparkles, Trash2 } from "lucide-react"
 import { StylistMemoryPanel } from "../components/StylistMemoryHub"
 import { useApp, PRESET_PERSONAS } from "../context/AppContext"
 import { getContrastTextColor } from "../types"
@@ -17,6 +17,7 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
     savedAccounts,
     deleteSavedAccount,
     switchUser,
+    resetActiveDemoProfile,
     updateAccessibility,
     applyQuizResult,
     logout,
@@ -25,6 +26,7 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
     toggleTheme,
   } = useApp()
   const [confirmLogout, setConfirmLogout] = useState(false)
+  const [confirmDemoReset, setConfirmDemoReset] = useState(false)
   const [quizOpen, setQuizOpen] = useState(false)
   const [savedPhoto, setSavedPhoto] = useState<SavedProfileTryOnPhoto | null>(null)
   const [photoBusy, setPhotoBusy] = useState(false)
@@ -232,22 +234,64 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
               <span className="text-xs font-extrabold uppercase tracking-wider text-foreground">
                 <span aria-hidden="true">⚡ </span>Demo Profiles
               </span>
-              <span className="text-xs font-bold text-muted-foreground shrink-0">
-                Try different needs
-              </span>
+              <button
+                type="button"
+                onClick={() => setConfirmDemoReset(true)}
+                className="min-h-[30px] px-2.5 py-1 rounded-full text-[11px] font-bold border border-border bg-muted text-foreground hover:border-pink/50 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                title="Reset active profile's closet, hamper, and wear log to clean presentation defaults"
+              >
+                <RotateCcw className="w-3 h-3 text-pink" />
+                <span>Reset Demo Profile</span>
+              </button>
             </div>
 
+            {confirmDemoReset && (
+              <div
+                role="region"
+                aria-label="Confirm demo profile reset"
+                className="rounded-2xl p-3 border-2 border-pink/40 bg-pink/8 space-y-2 animate-in fade-in duration-150"
+              >
+                <p className="text-xs font-bold text-foreground">
+                  Reset {user.name.split(" ")[0]}&apos;s demo state?
+                </p>
+                <p className="text-[11px] text-muted-foreground leading-snug">
+                  Restores default closet pieces, marks everything clean (0 in hamper), and resets today&apos;s wear log. Saved Try-On photos and Lookbook renders are kept safe.
+                </p>
+                <div className="flex items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDemoReset(false)}
+                    className="flex-1 min-h-[36px] rounded-xl text-xs font-bold border border-border bg-card text-foreground cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetActiveDemoProfile()
+                      setConfirmDemoReset(false)
+                    }}
+                    className="flex-1 min-h-[36px] rounded-xl text-xs font-black bg-pink text-white hover:brightness-110 cursor-pointer"
+                  >
+                    Reset Defaults
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-1 min-[350px]:grid-cols-2 gap-2">
-              {Object.values(PRESET_PERSONAS).map((p) => {
+              {Object.values(PRESET_PERSONAS).map((p, idx, arr) => {
                 const active = user.id === p.id
+                const isLastOdd = arr.length % 2 === 1 && idx === arr.length - 1
                 return (
                   <button
                     key={p.id}
                     type="button"
                     aria-pressed={active}
-                    aria-label={`Switch to profile ${p.name}, ${p.roleTitle}`}
                     onClick={() => switchUser(p.id)}
                     className={`p-2.5 min-h-[54px] rounded-2xl border-2 text-left flex items-center gap-2.5 transition-all hover:scale-[1.01] cursor-pointer ${
+                      isLastOdd ? "min-[350px]:col-span-2" : ""
+                    } ${
                       active
                         ? "bg-pink/15 border-pink shadow-md shadow-pink/20"
                         : "bg-muted border-border hover:border-turquoise"

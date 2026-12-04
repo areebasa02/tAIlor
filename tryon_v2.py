@@ -76,19 +76,45 @@ _MAX_CUTOUT_MEM_CACHE = 96
 _MAX_RESULT_MEM_CACHE = 32
 _CACHE_SCHEMA_VERSION = "v3-6item-weighted"
 
-# Map UI body-shape labels / preset IDs to static mannequin body slugs
+# Map UI body-shape labels / preset IDs (including build-prefixed IDs) to static mannequin body slugs
 _MANNEQUIN_BODY_ALIASES: dict[str, str] = {
-    "petite": "petite",
-    "standard": "standard",
-    "average": "standard",
-    "regular": "standard",
-    "curvy": "curvy",
-    "plus": "curvy",
-    "tall": "tall",
-    "tall / broad": "tall",
-    "tall/broad": "tall",
-    "broad": "tall",
-    "athletic": "tall",
+    # Feminine builds
+    "feminine_petite": "feminine_petite",
+    "feminine_standard": "feminine_standard",
+    "feminine_curvy": "feminine_curvy",
+    "feminine_tall": "feminine_tall",
+    # Masculine builds
+    "masculine_compact": "masculine_compact",
+    "masculine_petite": "masculine_compact",
+    "masculine_standard": "masculine_standard",
+    "masculine_athletic": "masculine_athletic",
+    "masculine_broad": "masculine_broad",
+    "masculine_plus": "masculine_broad",
+    "masculine_tall": "masculine_athletic",
+    # Neutral / Androgynous builds
+    "neutral_compact": "neutral_compact",
+    "neutral_petite": "neutral_compact",
+    "neutral_standard": "neutral_standard",
+    "neutral_balanced": "neutral_standard",
+    "neutral_full": "neutral_full",
+    "neutral_plus": "neutral_full",
+    "neutral_curvy": "neutral_full",
+    "neutral_tall": "neutral_tall",
+    # Legacy unprefixed aliases (default to feminine or natural build match)
+    "petite": "feminine_petite",
+    "compact": "neutral_compact",
+    "standard": "feminine_standard",
+    "average": "feminine_standard",
+    "regular": "feminine_standard",
+    "balanced": "neutral_standard",
+    "curvy": "feminine_curvy",
+    "full": "neutral_full",
+    "plus": "feminine_curvy",
+    "tall": "feminine_tall",
+    "tall / broad": "masculine_broad",
+    "tall/broad": "masculine_broad",
+    "broad": "masculine_broad",
+    "athletic": "masculine_athletic",
 }
 
 # Map UI pose labels / preset IDs to static mannequin pose slugs
@@ -187,14 +213,14 @@ def _resolve_mannequin_template(
     body_preset: str | None,
     pose_label: str | None,
 ) -> tuple[Image.Image, str, bool]:
-    raw_body = (body_preset or "standard").strip().lower()
+    raw_body = (body_preset or "feminine_standard").strip().lower().replace("-", "_").replace(" ", "_")
     body_slug = _MANNEQUIN_BODY_ALIASES.get(raw_body)
     if body_slug is None:
-        for key, mapped in _MANNEQUIN_BODY_ALIASES.items():
+        for key in sorted(_MANNEQUIN_BODY_ALIASES.keys(), key=len, reverse=True):
             if key in raw_body:
-                body_slug = mapped
+                body_slug = _MANNEQUIN_BODY_ALIASES[key]
                 break
-    body_slug = body_slug or "standard"
+    body_slug = body_slug or "feminine_standard"
 
     raw_pose = (pose_label or "standing").strip().lower()
     pose_slug = _MANNEQUIN_POSE_ALIASES.get(raw_pose)
@@ -205,8 +231,12 @@ def _resolve_mannequin_template(
                 break
     pose_slug = pose_slug or "standing"
 
+    legacy_shape = body_slug.split("_", 1)[1] if "_" in body_slug else body_slug
+
     for candidate in (
         MANNEQUINS_DIR / f"{body_slug}_{pose_slug}.png",
+        MANNEQUINS_DIR / f"{legacy_shape}_{pose_slug}.png",
+        MANNEQUINS_DIR / f"feminine_standard_{pose_slug}.png",
         MANNEQUINS_DIR / f"standard_{pose_slug}.png",
         MANNEQUINS_DIR / "standard_standing.png",
     ):
@@ -622,6 +652,7 @@ def _build_roll_call_prompt(
     *,
     is_user_photo: bool,
     is_mannequin: bool = False,
+    mannequin_slug: str = "",
     is_sitting: bool = False,
     fit_style: str | None,
     backdrop_preset: str | None,
@@ -637,15 +668,22 @@ def _build_roll_call_prompt(
             "Completely remove all of their original clothing and shoes, and dress them in the complete outfit shown in Picture 2: "
         )
     elif is_mannequin:
+        build_desc = (
+            "masculine build, broad shoulders, body shape, and stature"
+            if "masculine" in mannequin_slug
+            else "gender-neutral androgynous build, body shape, and stature"
+            if "neutral" in mannequin_slug
+            else "feminine build, body shape, and stature"
+        )
         if is_sitting:
             anchor = (
-                "Preserve the exact featureless matte studio mannequin, body shape, proportions, seated pose on the studio stool, "
+                f"Preserve the exact featureless matte studio mannequin, {build_desc}, seated pose on the studio stool, "
                 "hands, feet, and clean light gray studio background from Picture 1. "
                 "Completely replace the mannequin's plain base tank top and leggings with the complete outfit shown in Picture 2: "
             )
         else:
             anchor = (
-                "Preserve the exact featureless matte studio mannequin, body shape, proportions, pose, "
+                f"Preserve the exact featureless matte studio mannequin, {build_desc}, pose, "
                 "hands, feet, and clean light gray studio background from Picture 1. "
                 "Completely replace the mannequin's plain base tank top and leggings with the complete outfit shown in Picture 2: "
             )
@@ -925,6 +963,7 @@ def generate_sdxl_tryon(
         active_items,
         is_user_photo=is_user_photo,
         is_mannequin=is_mannequin,
+        mannequin_slug=pose_used,
         is_sitting=pose_used.endswith("sitting"),
         fit_style=fit_style,
         backdrop_preset=backdrop_preset,

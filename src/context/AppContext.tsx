@@ -1428,6 +1428,12 @@ export interface AppContextType {
     direction: string
   }) => void
   sendOutfitToLaundry: (itemNames: string[]) => void
+  setWardrobeItemsStatus: (
+    ids: number[],
+    status: "clean" | "dirty" | "washing",
+  ) => void
+  washAllDirtyWardrobeItems: () => number
+  resetActiveDemoProfile: () => void
   notifications: AppNotification[]
   showToast: (
     title: string,
@@ -1816,6 +1822,10 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.setAttribute("data-theme", theme)
     document.documentElement.classList.toggle("light", theme === "light")
     document.documentElement.classList.toggle("dark", theme === "dark")
+    const metaTheme = document.querySelector('meta[name="theme-color"]')
+    if (metaTheme) {
+      metaTheme.setAttribute("content", theme === "dark" ? "#0B0D16" : "#F8F9FC")
+    }
     try {
       localStorage.setItem("tailor_theme", theme)
     } catch { }
@@ -3525,23 +3535,122 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }
 
   const sendOutfitToLaundry = (itemNames: string[]) => {
+    const normalizedTargets = itemNames
+      .map((n) => n.trim().toLowerCase())
+      .filter(Boolean)
+    let movedCount = 0
+    let keptNonWashable = 0
+
     setWardrobe((prev) =>
       prev.map((wItem) => {
-        const matches = itemNames.some(
+        const lowerName = wItem.name.trim().toLowerCase()
+        const matches = normalizedTargets.some(
           (name) =>
-            name.toLowerCase().includes(wItem.name.toLowerCase()) ||
-            wItem.name.toLowerCase().includes(name.toLowerCase()),
+            name === lowerName ||
+            name.includes(lowerName) ||
+            lowerName.includes(name),
         )
-        if (matches) {
-          return { ...wItem, status: "dirty" }
+        if (!matches) return wItem
+        if (wItem.category === "Shoes" || wItem.category === "Accessories") {
+          keptNonWashable += 1
+          return wItem
         }
-        return wItem
+        if (wItem.status !== "dirty") {
+          movedCount += 1
+        }
+        return { ...wItem, status: "dirty" }
       }),
     )
+
+    if (movedCount > 0) {
+      showToast(
+        "Sent to Hamper",
+        keptNonWashable > 0
+          ? `Moved ${movedCount} worn garment${movedCount === 1 ? "" : "s"} to Laundry (shoes & accessories stay in closet).`
+          : `Moved ${movedCount} worn garment${movedCount === 1 ? "" : "s"} to your Laundry hamper.`,
+        "info",
+      )
+    } else {
+      showToast(
+        "Already in Hamper",
+        "Washable pieces from this look are already queued in Laundry.",
+        "info",
+      )
+    }
+  }
+
+  const setWardrobeItemsStatus = (
+    ids: number[],
+    status: "clean" | "dirty" | "washing",
+  ) => {
+    if (ids.length === 0) return
+    const idSet = new Set(ids)
+    setWardrobe((prev) =>
+      prev.map((item) => (idSet.has(item.id) ? { ...item, status } : item)),
+    )
+  }
+
+  const washAllDirtyWardrobeItems = (): number => {
+    const queuedCount = wardrobe.filter(
+      (item) => item.status === "dirty" || item.status === "washing",
+    ).length
+    if (queuedCount === 0) return 0
+    setWardrobe((prev) =>
+      prev.map((item) =>
+        item.status === "dirty" || item.status === "washing"
+          ? { ...item, status: "clean" }
+          : item,
+      ),
+    )
     showToast(
-      "Sent to Laundry",
-      `${itemNames.length} item(s) marked for washing.`,
-      "info",
+      "Laundry Completed!",
+      `Washed ${queuedCount} piece${queuedCount === 1 ? "" : "s"} — back clean in your closet.`,
+      "success",
+    )
+    return queuedCount
+  }
+
+  const resetActiveDemoProfile = () => {
+    const pid = currentUser.id
+    stylistChatAbortRef.current?.abort()
+    setStylistChatSending(false)
+
+    if (isPresetPersonaId(pid)) {
+      const presetProfile = PRESET_PERSONAS[pid]
+      const perPersonaKeys = [
+        `tailor_wardrobe_${pid}`,
+        `tailor_recent_looks_${pid}`,
+        `tailor_outfit_wear_log_${pid}`,
+        `tailor_favorite_outfit_objects_${pid}`,
+        `tailor_today_outfit_${pid}`,
+        `tailor_custom_styles_${pid}`,
+        `tailor_stylist_chat_${pid}`,
+        `tailor_laundry_prefs_${pid}`,
+        `tailor_tryon_prefs_v2_${pid}`,
+      ]
+      for (const key of perPersonaKeys) {
+        try {
+          localStorage.removeItem(key)
+        } catch { }
+      }
+      activateUserSession(presetProfile)
+      const freshWardrobe = getWardrobeForPersona(pid)
+      const freshGreeting = [buildDefaultGreeting(presetProfile, freshWardrobe)]
+      setStylistChatMessages(freshGreeting)
+      showToast(
+        "Demo Profile Reset",
+        `${presetProfile.name}'s closet, hamper, and wear log are back to clean presentation defaults.`,
+        "success",
+      )
+      return
+    }
+
+    setWardrobe((prev) => prev.map((item) => ({ ...item, status: "clean" })))
+    setWornToday(false)
+    showToast(
+      "Closet Refreshed",
+      "All garments marked clean and ready for today.",
+      "success",
     )
   }
 
@@ -3986,6 +4095,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         outfitWearCounts,
         logOutfitWorn,
         sendOutfitToLaundry,
+        setWardrobeItemsStatus,
+        washAllDirtyWardrobeItems,
+        resetActiveDemoProfile,
         notifications,
         showToast,
         dismissToast,

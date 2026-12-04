@@ -429,7 +429,7 @@ export default function HomeTab() {
             type="button"
             onClick={() => setWeatherDrawerOpen((open) => !open)}
             aria-expanded={weatherDrawerOpen}
-            aria-label={`Weather in ${weather.city}: ${weather.temp}. Tap to change city or refresh.`}
+            title={`Weather in ${weather.city}: ${weather.temp}. Tap to change city or refresh.`}
             className="lumina-card inline-flex items-center gap-2 px-3 py-1.5 min-h-[38px] rounded-full transition-all active:scale-95 shrink-0 hover:border-turquoise/60 cursor-pointer"
           >
             <CloudSun className="w-4 h-4 text-gold shrink-0" strokeWidth={2} />
@@ -579,7 +579,7 @@ export default function HomeTab() {
                 <p className="text-xs text-foreground leading-snug line-clamp-1">
                   <span className="font-bold text-turquoise">
                     {weatherAdviceLoading
-                      ? "Asking AI…"
+                      ? "Asking AI… "
                       : weather.adviceSource === "ai"
                         ? "Climate Note · "
                         : "Climate · "}
@@ -639,21 +639,19 @@ export default function HomeTab() {
       {/* 2. Today's Outfit Section */}
       <section className="space-y-3">
         {/* Editorial Underline Style Direction Tabs */}
-        <div
-          role="tablist"
-          aria-label="Outfit style direction"
-          className="flex items-center gap-4 overflow-x-auto no-scrollbar border-b border-border pb-0.5 px-0.5"
-        >
-          {Object.entries(outfits).map(([dirKey, o]) => {
-            const active = selectedDirection === dirKey;
-            const isDefaultPick = dirKey === defaultDirection;
+        <div className="flex items-center gap-3 border-b border-border pb-0.5 px-0.5">
+          <div
+            role="tablist"
+            aria-label="Outfit style direction"
+            className="flex items-center gap-4 overflow-x-auto no-scrollbar flex-1 min-w-0"
+          >
+            {Object.entries(outfits).map(([dirKey, o]) => {
+              const active = selectedDirection === dirKey;
+              const isDefaultPick = dirKey === defaultDirection;
 
-            return (
-              <div
-                key={dirKey}
-                className="relative flex items-center shrink-0 gap-1"
-              >
+              return (
                 <button
+                  key={dirKey}
                   type="button"
                   role="tab"
                   aria-selected={active}
@@ -687,29 +685,26 @@ export default function HomeTab() {
                     </span>
                   )}
                 </button>
+              );
+            })}
+          </div>
 
-                {o.isCustom && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      removeCustomStyle(dirKey);
-                    }}
-                    aria-label={`Remove custom preset ${o.label}`}
-                    className="mb-1.5 w-5 h-5 rounded-full hover:bg-red/15 text-muted-foreground hover:text-red flex items-center justify-center transition-colors cursor-pointer shrink-0"
-                    title={`Remove custom preset "${o.label}"`}
-                  >
-                    <X className="w-3 h-3" />
-                  </button>
-                )}
-              </div>
-            );
-          })}
+          {outfits[selectedDirection]?.isCustom && (
+            <button
+              type="button"
+              onClick={() => removeCustomStyle(selectedDirection)}
+              aria-label={`Remove custom preset ${outfits[selectedDirection].label}`}
+              className="mb-1 w-6 h-6 rounded-full hover:bg-red/15 text-muted-foreground hover:text-red flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              title={`Remove custom preset "${outfits[selectedDirection].label}"`}
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
 
           <button
             type="button"
             onClick={() => setAddStyleModalOpen(true)}
-            aria-label="Create custom style preset"
+            aria-label="Add Style preset"
             className="shrink-0 pb-2 pt-1 text-xs font-semibold flex items-center gap-1 text-pink hover:opacity-80 transition-opacity cursor-pointer"
             title="Save a custom style preset"
           >
@@ -917,7 +912,7 @@ export default function HomeTab() {
                         setSwapTargetIndex(idx);
                         setSwapModalOpen(true);
                       }}
-                      aria-label={`Swap ${item.desc} (${displaySlot})`}
+                      aria-label={`${displaySlot} — swap ${item.desc}`}
                       title={`Tap to swap ${item.desc}`}
                       className="group flex flex-col items-center gap-1 cursor-pointer focus:outline-none"
                     >
@@ -925,7 +920,7 @@ export default function HomeTab() {
                         {itemImg ? (
                           <img
                             src={itemImg}
-                            alt={item.desc}
+                            alt=""
                             className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
                           />
                         ) : (
@@ -954,6 +949,10 @@ export default function HomeTab() {
                       getSampleGarmentImage(primaryAcc.desc, primaryAcc.type)
                     : undefined;
                   const extraCount = Math.max(0, accessoryEntries.length - 1);
+                  const accTileLabel =
+                    accessoryEntries.length > 1
+                      ? `Acc (${accessoryEntries.length})`
+                      : "Accessory";
 
                   return (
                     <button
@@ -961,8 +960,8 @@ export default function HomeTab() {
                       onClick={() => setAccessoriesSheetOpen(true)}
                       aria-label={
                         accessoryEntries.length > 0
-                          ? `Manage ${accessoryEntries.length} accessories`
-                          : "Add accessories to today's outfit"
+                          ? `${accTileLabel} — manage ${accessoryEntries.length} ${accessoryEntries.length === 1 ? "accessory" : "accessories"}`
+                          : "Add Accessory to today's outfit"
                       }
                       className="group flex flex-col items-center gap-1 cursor-pointer focus:outline-none"
                     >
@@ -977,7 +976,7 @@ export default function HomeTab() {
                           accImg ? (
                             <img
                               src={accImg}
-                              alt={primaryAcc.desc}
+                              alt=""
                               className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-200"
                             />
                           ) : (
@@ -999,9 +998,7 @@ export default function HomeTab() {
                         )}
                       </div>
                       <span className="text-[10px] font-medium text-muted-foreground group-hover:text-pink transition-colors truncate max-w-full">
-                        {accessoryEntries.length > 1
-                          ? `Acc (${accessoryEntries.length})`
-                          : "Accessory"}
+                        {accTileLabel}
                       </span>
                     </button>
                   );
@@ -1108,7 +1105,7 @@ export default function HomeTab() {
                   <button
                     type="button"
                     onClick={() => setAccessoriesSheetOpen(true)}
-                    aria-label="Manage accessories for today's outfit"
+                    aria-label={`${accessoryEntries.length > 0 ? "Edit" : "Add"} accessories for today's outfit`}
                     className="h-7 px-2.5 rounded-lg text-[10.5px] font-semibold inline-flex items-center gap-1 text-pink bg-pink/10 hover:bg-pink/18 transition-colors shrink-0 cursor-pointer"
                   >
                     <Plus className="w-3 h-3" />

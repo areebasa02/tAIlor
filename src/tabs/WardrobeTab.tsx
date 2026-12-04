@@ -70,6 +70,7 @@ export default function WardrobeTab() {
     deleteWardrobeItem,
     toggleFavorite,
     markItemWorn,
+    setWardrobeItemsStatus,
     user,
     showToast,
     favoriteOutfits,
@@ -565,7 +566,10 @@ export default function WardrobeTab() {
         <div className="flex items-end justify-between gap-2 px-0.5">
           <div className="min-w-0">
             <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-muted-foreground">
-              {wardrobe.length} pieces · {favoriteOutfits.length} saved look
+              {section === "wardrobe" && filtered.length !== wardrobe.length
+                ? `Showing ${filtered.length} of ${wardrobe.length} pieces`
+                : `${wardrobe.length} pieces`}{" "}
+              · {favoriteOutfits.length} saved look
               {favoriteOutfits.length === 1 ? "" : "s"}
             </p>
             <h1 className="font-editorial text-[26px] font-bold text-foreground leading-tight mt-0.5">
@@ -584,7 +588,6 @@ export default function WardrobeTab() {
               setPendingImageData(undefined)
               resetCorrectionFlow()
             }}
-            aria-label="Add wardrobe item"
             className="btn-shine btn-lumina-primary min-h-[38px] px-3.5 rounded-full flex items-center justify-center font-bold text-xs gap-1.5 whitespace-nowrap shrink-0 transition-all active:scale-95 hover:brightness-105 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" strokeWidth={2.4} />
@@ -652,7 +655,6 @@ export default function WardrobeTab() {
               type="button"
               onClick={() => setSection("color-chart")}
               className="w-full rounded-2xl border border-border bg-card/90 p-3 text-left shadow-sm hover:border-turquoise/50 transition-all active:scale-[0.99] cursor-pointer group"
-              aria-label="Open Color chart reference"
             >
               <div className="flex items-center gap-3">
                 <span
@@ -699,7 +701,7 @@ export default function WardrobeTab() {
                 Saved Favorite Outfits
               </h2>
               <p className="text-[11px] font-medium text-muted-foreground">
-                Ready for 1-tap loading in your 3D Mannequin Studio.
+                Ready for 1-tap loading in Virtual Try-On Studio.
               </p>
             </div>
             <button
@@ -1035,7 +1037,7 @@ export default function WardrobeTab() {
                       }}
                       className="min-h-[42px] py-2 px-3 rounded-xl text-xs font-black bg-pink text-white border-2 border-[#0D0F18]/20 hover:brightness-110 shadow-sm cursor-pointer"
                     >
-                      🪞 Try On Mannequin
+                      🪞 Try On Look
                     </button>
                     <button
                       type="button"
@@ -1519,7 +1521,6 @@ export default function WardrobeTab() {
             aria-pressed={colorPickerOpen || colorFilterIds.length > 0}
             aria-expanded={colorPickerOpen}
             aria-controls="closet-color-picker-panel"
-            aria-label="Filter by color"
             title="Filter by color"
             className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all border cursor-pointer ${
               colorPickerOpen || colorFilterIds.length > 0
@@ -1546,7 +1547,6 @@ export default function WardrobeTab() {
             type="button"
             onClick={() => setFavoritesOnly(!favoritesOnly)}
             aria-pressed={favoritesOnly}
-            aria-label="Filter favorites only"
             className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all border cursor-pointer ${
               favoritesOnly
                 ? "bg-pink text-white border-pink shadow-xs"
@@ -1562,13 +1562,12 @@ export default function WardrobeTab() {
             type="button"
             onClick={() => setSensoryOnly(!sensoryOnly)}
             aria-pressed={sensoryOnly}
-            aria-label="Filter sensory-safe soft breathable clothes only"
             className={`min-h-[34px] px-3 rounded-full text-[11px] font-semibold inline-flex items-center gap-1.5 transition-all border cursor-pointer ${
               sensoryOnly
                 ? "bg-green text-white border-green shadow-xs"
                 : "bg-card text-foreground border-border hover:border-green/60"
             }`}
-            title="Filter soft fabrics only"
+            title="Filter soft breathable fabrics only"
           >
             <Leaf className={`w-3.5 h-3.5 ${sensoryOnly ? "" : "text-green"}`} />
             <span>Soft Fabrics</span>
@@ -1633,7 +1632,6 @@ export default function WardrobeTab() {
               key={item.id}
               role="button"
               tabIndex={0}
-              aria-label={`${item.name}, ${item.category}, ${item.colorName}, worn ${item.worn} times. Tap for details.`}
               onClick={() => setSelectedItem(item)}
               onKeyDown={(e) => {
                 if (
@@ -1656,7 +1654,7 @@ export default function WardrobeTab() {
                 {item.imageData ? (
                   <img
                     src={item.imageData}
-                    alt={item.name}
+                    alt=""
                     className="h-full w-full object-contain group-hover:scale-105 transition-transform duration-200"
                   />
                 ) : (
@@ -1701,10 +1699,10 @@ export default function WardrobeTab() {
                   />
                 </button>
 
-                {/* Unworn Rediscovery Pill */}
+                {/* Rediscovery Pill (0x Unworn vs 1–4x Rarely worn) */}
                 {item.worn < 5 && (
                   <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-[#0F172A]/82 text-[#FFCB44] leading-none backdrop-blur-xs">
-                    Unworn
+                    {item.worn === 0 ? "Unworn" : "Rarely worn"}
                   </span>
                 )}
               </div>
@@ -1925,6 +1923,52 @@ export default function WardrobeTab() {
 
             {/* Clean Hairline Spec Rows */}
             <div className="divide-y divide-border border-y border-border text-xs">
+              {selectedItem.category !== "Shoes" &&
+                selectedItem.category !== "Accessories" && (
+                  <div className="py-2.5 flex items-center justify-between gap-2">
+                    <span className="text-muted-foreground">Laundry Status</span>
+                    <div
+                      role="group"
+                      aria-label="Garment laundry status"
+                      className="inline-flex items-center gap-1 p-0.5 rounded-xl bg-muted border border-border"
+                    >
+                      {(
+                        [
+                          ["clean", "Clean"],
+                          ["dirty", "Hamper"],
+                          ["washing", "Washing"],
+                        ] as const
+                      ).map(([st, label]) => {
+                        const currentStatus = selectedItem.status || "clean"
+                        const active = currentStatus === st
+                        return (
+                          <button
+                            key={st}
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => {
+                              setWardrobeItemsStatus([selectedItem.id], st)
+                              setSelectedItem((prev) =>
+                                prev ? { ...prev, status: st } : null,
+                              )
+                            }}
+                            className={`min-h-[26px] px-2 rounded-lg text-[10.5px] font-bold transition-all cursor-pointer ${
+                              active
+                                ? st === "clean"
+                                  ? "bg-green text-white shadow-2xs"
+                                  : st === "dirty"
+                                    ? "bg-rose text-white shadow-2xs"
+                                    : "bg-turquoise text-[#0D0F18] shadow-2xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               <div className="py-2.5 flex justify-between gap-2">
                 <span className="text-muted-foreground">Times Worn</span>
                 <span className="font-semibold text-foreground">

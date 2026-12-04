@@ -139,7 +139,7 @@ export default function ClosetColorPicker({
         </div>
 
         <div
-          className="closet-color-picker-grid"
+          className="closet-color-picker-grid max-h-48 overflow-y-auto pr-1"
           role="group"
           aria-label="Apparel color swatches"
         >
@@ -151,14 +151,15 @@ export default function ClosetColorPicker({
                 key={swatch.id}
                 type="button"
                 aria-pressed={active}
-                aria-label={`${swatch.name}, ${swatch.hex}${active ? ", selected" : ""}`}
                 data-color-name={swatch.name}
                 data-hex={swatch.hex}
                 onClick={() => toggle(swatch.id)}
-                className={`relative min-h-[56px] rounded-xl border-2 overflow-hidden text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink focus-visible:ring-offset-1 focus-visible:ring-offset-background ${
+                className={`relative min-h-[54px] rounded-xl border-2 overflow-hidden text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink focus-visible:ring-offset-1 focus-visible:ring-offset-background ${
                   active
                     ? "border-pink shadow-sm scale-[1.02]"
-                    : "border-border hover:border-turquoise/50"
+                    : tone === "dark"
+                      ? "border-foreground/20 hover:border-turquoise/60"
+                      : "border-border hover:border-turquoise/50"
                 }`}
                 style={{ backgroundColor: swatch.hex }}
               >

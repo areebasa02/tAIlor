@@ -61,15 +61,87 @@ type BuilderSlot =
   | "Accessory"
 type BuilderMode = "separates" | "full_body"
 
-type MannequinBodyOptionId = "petite" | "standard" | "curvy" | "tall"
+type MannequinBuildId = "feminine" | "neutral" | "masculine"
+type MannequinBodyOptionId =
+  | "petite"
+  | "compact"
+  | "standard"
+  | "curvy"
+  | "full"
+  | "athletic"
+  | "broad"
+  | "tall"
 type MannequinPoseOptionId = "standing" | "hands_on_hips" | "relaxed" | "sitting"
 
-const MANNEQUIN_BODIES: { id: MannequinBodyOptionId; label: string }[] = [
-  { id: "petite", label: "Petite" },
-  { id: "standard", label: "Standard" },
-  { id: "curvy", label: "Curvy" },
-  { id: "tall", label: "Tall" },
+const MANNEQUIN_BUILDS: {
+  id: MannequinBuildId
+  label: string
+  toneLabel: string
+}[] = [
+  { id: "feminine", label: "Feminine", toneLabel: "Warm Ivory" },
+  { id: "neutral", label: "Neutral", toneLabel: "Alabaster" },
+  { id: "masculine", label: "Masculine", toneLabel: "Cool Stone" },
 ]
+
+interface MannequinShapeOption {
+  id: MannequinBodyOptionId
+  label: string
+  shortHint: string
+}
+
+const MANNEQUIN_SHAPES_BY_BUILD: Record<
+  MannequinBuildId,
+  MannequinShapeOption[]
+> = {
+  feminine: [
+    { id: "petite", label: "Petite", shortHint: "5'1\" · slender" },
+    { id: "standard", label: "Standard", shortHint: "5'6\" · balanced" },
+    { id: "curvy", label: "Curvy", shortHint: "5'6\" · curvy+" },
+    { id: "tall", label: "Tall", shortHint: "5'11\" · elongated" },
+  ],
+  neutral: [
+    { id: "compact", label: "Compact", shortHint: "5'3\" · trim" },
+    { id: "standard", label: "Balanced", shortHint: "5'7\" · straight" },
+    { id: "full", label: "Full", shortHint: "5'7\" · plus" },
+    { id: "tall", label: "Tall", shortHint: "6'0\" · elongated" },
+  ],
+  masculine: [
+    { id: "compact", label: "Compact", shortHint: "5'5\" · trim" },
+    { id: "standard", label: "Standard", shortHint: "5'10\" · tailored" },
+    { id: "athletic", label: "Athletic", shortHint: "6'0\" · muscular" },
+    { id: "broad", label: "Broad / Plus", shortHint: "5'11\" · broad" },
+  ],
+}
+
+function defaultBuildForPersona(userId: string): MannequinBuildId {
+  if (userId === "ethan") return "masculine"
+  if (userId === "jordan") return "neutral"
+  return "feminine"
+}
+
+function coerceBodyForBuild(
+  body: string | undefined,
+  build: MannequinBuildId,
+): MannequinBodyOptionId {
+  const valid = MANNEQUIN_SHAPES_BY_BUILD[build]
+  if (body && valid.some((opt) => opt.id === body)) {
+    return body as MannequinBodyOptionId
+  }
+  if (body === "petite" || body === "compact") {
+    return build === "feminine" ? "petite" : "compact"
+  }
+  if (body === "curvy" || body === "full" || body === "broad") {
+    return build === "feminine"
+      ? "curvy"
+      : build === "neutral"
+        ? "full"
+        : "broad"
+  }
+  if (body === "tall" || body === "athletic") {
+    return build === "masculine" ? "athletic" : "tall"
+  }
+  return "standard"
+}
 
 const MANNEQUIN_POSES: { id: MannequinPoseOptionId; label: string; emoji: string }[] = [
   { id: "standing", label: "Standing", emoji: "🧍" },
@@ -92,10 +164,12 @@ const QUALITY_OPTIONS: { id: TryOnQualityMode; label: string; hint: string }[] =
 ]
 
 function getMannequinImagePath(
+  build: MannequinBuildId,
   body: MannequinBodyOptionId,
   pose: MannequinPoseOptionId,
 ): string {
-  return `/mannequins/${body}_${pose}.png`
+  const safeBody = coerceBodyForBuild(body, build)
+  return `/mannequins/${build}_${safeBody}_${pose}.png`
 }
 
 async function normalizeTryOnPhotoFile(file: File, maxSide = 1536): Promise<string> {
@@ -276,10 +350,20 @@ export default function TryOnTab() {
 
   const prefsKey = `tailor_tryon_prefs_v2_${user.id}`
 
+  const [mannequinBuild, setMannequinBuild] = useState<MannequinBuildId>(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(prefsKey) || "{}")
+      if (MANNEQUIN_BUILDS.some((b) => b.id === saved.build)) return saved.build
+    } catch { }
+    return defaultBuildForPersona(user.id)
+  })
   const [mannequinBody, setMannequinBody] = useState<MannequinBodyOptionId>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(prefsKey) || "{}")
-      if (MANNEQUIN_BODIES.some((b) => b.id === saved.body)) return saved.body
+      const build: MannequinBuildId = MANNEQUIN_BUILDS.some((b) => b.id === saved.build)
+        ? saved.build
+        : defaultBuildForPersona(user.id)
+      return coerceBodyForBuild(saved.body, build)
     } catch { }
     return "standard"
   })
@@ -310,11 +394,16 @@ export default function TryOnTab() {
   })
 
   useEffect(() => {
+    const fallbackBuild = defaultBuildForPersona(user.id)
     try {
       const saved = JSON.parse(localStorage.getItem(prefsKey) || "{}")
-      setMannequinBody(
-        MANNEQUIN_BODIES.some((b) => b.id === saved.body) ? saved.body : "standard",
+      const resolvedBuild: MannequinBuildId = MANNEQUIN_BUILDS.some(
+        (b) => b.id === saved.build,
       )
+        ? saved.build
+        : fallbackBuild
+      setMannequinBuild(resolvedBuild)
+      setMannequinBody(coerceBodyForBuild(saved.body, resolvedBuild))
       setMannequinPose(
         MANNEQUIN_POSES.some((p) => p.id === saved.pose) ? saved.pose : "standing",
       )
@@ -325,21 +414,28 @@ export default function TryOnTab() {
       )
       setQualityMode(saved.qualityMode === "fast" ? "fast" : "quality")
     } catch {
+      setMannequinBuild(fallbackBuild)
       setMannequinBody("standard")
       setMannequinPose("standing")
       setFitStyle("standard")
       setQualityMode("quality")
     }
-  }, [prefsKey])
+  }, [prefsKey, user.id])
 
   useEffect(() => {
     try {
       localStorage.setItem(
         prefsKey,
-        JSON.stringify({ body: mannequinBody, pose: mannequinPose, fitStyle, qualityMode }),
+        JSON.stringify({
+          build: mannequinBuild,
+          body: mannequinBody,
+          pose: mannequinPose,
+          fitStyle,
+          qualityMode,
+        }),
       )
     } catch { }
-  }, [prefsKey, mannequinBody, mannequinPose, fitStyle, qualityMode])
+  }, [prefsKey, mannequinBuild, mannequinBody, mannequinPose, fitStyle, qualityMode])
 
   const outfitList = useMemo(() => Object.values(outfits), [outfits])
   const [recIndex, setRecIndex] = useState(0)
@@ -467,7 +563,16 @@ export default function TryOnTab() {
   }, [favoriteOutfits.length])
 
   const activeUserPhotoUrl = sessionPhotoUrl || savedProfilePhoto?.imageDataUrl || null
-  const activeMannequinUrl = getMannequinImagePath(mannequinBody, mannequinPose)
+  const activeShapeOptions = MANNEQUIN_SHAPES_BY_BUILD[mannequinBuild]
+  const activeShapeMeta =
+    activeShapeOptions.find((s) => s.id === mannequinBody) || activeShapeOptions[1]
+  const activeBuildMeta =
+    MANNEQUIN_BUILDS.find((b) => b.id === mannequinBuild) || MANNEQUIN_BUILDS[0]
+  const activeMannequinUrl = getMannequinImagePath(
+    mannequinBuild,
+    mannequinBody,
+    mannequinPose,
+  )
 
   const handlePhotoSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -1034,7 +1139,7 @@ export default function TryOnTab() {
           garments: preparedGarments,
           subjectMode: usingPicture ? "human" : "mannequin",
           poseLabel: mannequinPose,
-          bodyPreset: mannequinBody,
+          bodyPreset: `${mannequinBuild}_${coerceBodyForBuild(mannequinBody, mannequinBuild)}`,
           fitStyle,
           qualityMode,
           includeMyFace: false,
@@ -1143,7 +1248,7 @@ export default function TryOnTab() {
     const whoText =
       subjectChoice === "picture"
         ? "using your own photo"
-        : `on a ${mannequinBody} mannequin in a ${mannequinPose.replace("_", " ")} pose`
+        : `on a ${mannequinBuild} ${activeShapeMeta.label.toLowerCase()} mannequin in a ${mannequinPose.replace(/_/g, " ")} pose`
     const text = `Virtual Try-On for ${selectedOutfit.label}, ${whoText}. Pieces: ${itemsText}.`
     const started = speakText(text, () => setSpeakingPreview(false))
     if (started) {
@@ -1844,25 +1949,87 @@ export default function TryOnTab() {
             {/* MANNEQUIN PANEL */}
             {subjectChoice === "mannequin" && (
               <div className="space-y-3">
-                <div className="rounded-2xl overflow-hidden border-2 border-border bg-[#E8E6EC] mx-auto w-full max-w-[260px] aspect-[3/4] flex items-center justify-center">
+                <div className="relative rounded-2xl overflow-hidden border-2 border-border bg-[#DCDDE2] mx-auto w-full max-w-[260px] aspect-[3/4] flex items-center justify-center shadow-inner">
                   <img
                     src={activeMannequinUrl}
-                    alt={`${mannequinBody} studio mannequin in ${mannequinPose.replace("_", " ")} pose`}
-                    className="w-full h-full object-contain block"
+                    alt={`${activeBuildMeta.label} ${activeShapeMeta.label} studio mannequin in ${mannequinPose.replace(/_/g, " ")} pose`}
+                    className="w-full h-full object-contain block transition-opacity duration-150"
                   />
+
+                  {/* Subtle Fixed-Camera Studio Stature Scale Ticks (UI overlay only) */}
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-y-3 right-2 flex flex-col justify-between items-end opacity-55"
+                  >
+                    {["6'2\"", "5'9\"", "5'4\"", "4'11\""].map((mark) => (
+                      <div key={mark} className="flex items-center gap-1">
+                        <span className="text-[8.5px] font-bold tracking-tight text-[#334155] tabular-nums">
+                          {mark}
+                        </span>
+                        <span className="w-2 h-[1.5px] rounded-full bg-[#475569]" />
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* Active Mannequin Build & Proportion Badge */}
+                  <div className="pointer-events-none absolute left-2.5 bottom-2.5 px-2.5 py-1 rounded-full bg-[#0F172A]/78 text-white backdrop-blur-xs text-[10px] font-bold tracking-tight shadow-sm">
+                    {activeBuildMeta.label} · {activeShapeMeta.label}{" "}
+                    <span className="text-white/80 font-medium">
+                      ({activeShapeMeta.shortHint})
+                    </span>
+                  </div>
                 </div>
 
-                {/* Body Shape Selector */}
+                {/* 3-Way Build Toggle (Feminine / Neutral / Masculine) */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-muted-foreground">
+                      Mannequin Build
+                    </span>
+                    <span className="text-[10.5px] font-semibold text-muted-foreground">
+                      {activeBuildMeta.toneLabel} finish
+                    </span>
+                  </div>
+                  <div
+                    role="group"
+                    aria-label="Mannequin build"
+                    className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-muted/85 border border-border"
+                  >
+                    {MANNEQUIN_BUILDS.map((b) => {
+                      const active = mannequinBuild === b.id
+                      return (
+                        <button
+                          key={b.id}
+                          type="button"
+                          aria-pressed={active}
+                          onClick={() => {
+                            setMannequinBuild(b.id)
+                            setMannequinBody((prev) => coerceBodyForBuild(prev, b.id))
+                          }}
+                          className={`min-h-[36px] px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                            active
+                              ? "bg-card text-foreground border-2 border-turquoise shadow-xs"
+                              : "text-muted-foreground border-2 border-transparent hover:text-foreground"
+                          }`}
+                        >
+                          {b.label}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                {/* Adaptive Body Shape Selector */}
                 <div className="space-y-1.5">
                   <span className="text-[11px] font-black uppercase tracking-wider text-muted-foreground block">
-                    Body Shape
+                    Body Shape &amp; Stature
                   </span>
                   <div
                     role="group"
                     aria-label="Mannequin body shape"
-                    className="grid grid-cols-4 gap-1.5"
+                    className="grid grid-cols-2 min-[380px]:grid-cols-4 gap-1.5"
                   >
-                    {MANNEQUIN_BODIES.map((b) => {
+                    {activeShapeOptions.map((b) => {
                       const active = mannequinBody === b.id
                       return (
                         <button
@@ -1870,13 +2037,20 @@ export default function TryOnTab() {
                           type="button"
                           aria-pressed={active}
                           onClick={() => setMannequinBody(b.id)}
-                          className={`min-h-[38px] px-2 py-1.5 rounded-xl text-xs font-extrabold border-2 transition-all cursor-pointer ${
+                          className={`min-h-[44px] px-2 py-1.5 rounded-xl border-2 transition-all cursor-pointer flex flex-col items-center justify-center leading-tight ${
                             active
                               ? "bg-pink text-white border-[#0D0F18]/15 shadow-xs"
                               : "bg-muted text-foreground border-border hover:border-turquoise"
                           }`}
                         >
-                          {b.label}
+                          <span className="text-xs font-extrabold">{b.label}</span>
+                          <span
+                            className={`text-[9.5px] font-semibold mt-0.5 ${
+                              active ? "text-white/85" : "text-muted-foreground"
+                            }`}
+                          >
+                            {b.shortHint.split(" · ")[0]}
+                          </span>
                         </button>
                       )
                     })}

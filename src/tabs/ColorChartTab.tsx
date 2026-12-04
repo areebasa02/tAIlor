@@ -120,8 +120,14 @@ export default function ColorChartTab({ onBack }: ColorChartTabProps) {
           aria-live="polite"
         >
           <div
-            className="h-20 sm:h-24 relative"
-            style={{ backgroundColor: selected.hex }}
+            className="h-20 sm:h-24 relative border-b border-border"
+            style={{
+              backgroundColor: selected.hex,
+              boxShadow:
+                swatchTextTone(selected.hex) === "dark"
+                  ? "inset 0 0 0 1px rgba(15, 23, 42, 0.12)"
+                  : undefined,
+            }}
             data-color-name={selected.name}
             data-hex={selected.hex}
           >
@@ -423,14 +429,15 @@ export default function ColorChartTab({ onBack }: ColorChartTabProps) {
                           type="button"
                           role="radio"
                           aria-checked={active}
-                          aria-label={`${swatch.name}, ${swatch.hex}`}
                           data-color-name={swatch.name}
                           data-hex={swatch.hex}
                           onClick={() => selectSwatch(swatch.id)}
                           className={`color-chart-swatch group relative min-h-[72px] rounded-2xl border-2 overflow-hidden text-left transition-all cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-pink focus-visible:ring-offset-2 focus-visible:ring-offset-background ${
                             active
                               ? "border-pink shadow-md scale-[1.02]"
-                              : "border-border hover:border-turquoise/50"
+                              : tone === "dark"
+                                ? "border-foreground/20 hover:border-turquoise/60"
+                                : "border-border hover:border-turquoise/50"
                           }`}
                           style={{ backgroundColor: swatch.hex }}
                         >
