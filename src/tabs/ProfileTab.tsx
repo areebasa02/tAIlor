@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, LogOut, Sparkles } from "lucide-react"
+import { ArrowLeft, LogOut, Sparkles, Trash2 } from "lucide-react"
 import { StylistMemoryPanel } from "../components/StylistMemoryHub"
 import { useApp, PRESET_PERSONAS } from "../context/AppContext"
 import { getContrastTextColor } from "../types"
@@ -14,6 +14,8 @@ import {
 export default function ProfileTab({ onBack }: { onBack: () => void }) {
   const {
     user,
+    savedAccounts,
+    deleteSavedAccount,
     switchUser,
     updateAccessibility,
     applyQuizResult,
@@ -281,6 +283,71 @@ export default function ProfileTab({ onBack }: { onBack: () => void }) {
                 )
               })}
             </div>
+
+            {savedAccounts.length > 0 && (
+              <div className="pt-2.5 border-t border-border space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-extrabold uppercase tracking-wider text-muted-foreground">
+                    Saved on this browser
+                  </span>
+                  <span className="text-[11px] font-semibold text-muted-foreground">
+                    Local accounts
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 min-[350px]:grid-cols-2 gap-2">
+                  {savedAccounts.map((acct) => {
+                    const p = acct.profile
+                    const active = user.id === p.id
+                    return (
+                      <div
+                        key={p.id}
+                        className={`rounded-2xl border-2 flex items-center overflow-hidden transition-all ${
+                          active
+                            ? "bg-turquoise/12 border-turquoise shadow-md"
+                            : "bg-muted border-border hover:border-turquoise"
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={active}
+                          aria-label={`Switch to local profile ${p.name}`}
+                          onClick={() => switchUser(p.id)}
+                          className="p-2.5 min-h-[54px] text-left flex items-center gap-2.5 flex-1 min-w-0 cursor-pointer"
+                        >
+                          <div
+                            aria-hidden="true"
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-black shrink-0 border-2 border-border"
+                            style={{
+                              background: p.avatarBg,
+                              color: getContrastTextColor(p.avatarBg),
+                            }}
+                          >
+                            {p.initials}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <p className="text-xs font-black text-foreground truncate leading-tight">
+                              {p.name}
+                            </p>
+                            <p className="text-[11px] font-semibold text-muted-foreground leading-tight mt-0.5 truncate">
+                              {p.email}
+                            </p>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => deleteSavedAccount(p.id)}
+                          aria-label={`Remove local account ${p.name}`}
+                          title={`Remove ${p.name} from this browser`}
+                          className="px-2.5 min-h-[54px] flex items-center justify-center text-muted-foreground hover:text-red hover:bg-red/10 border-l border-border transition-colors cursor-pointer shrink-0"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Wardrobe Summary */}

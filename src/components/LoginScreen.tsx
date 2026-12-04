@@ -1,29 +1,50 @@
-import { useState, useEffect } from "react"
-import { Moon, Sun, Zap } from "lucide-react"
+import { useState, useEffect, useRef } from "react"
+import { Lock, Moon, Sun, X, Zap } from "lucide-react"
 import { useApp, PRESET_PERSONAS } from "../context/AppContext"
-import type { PersonaId, UserProfile } from "../types"
+import { getContrastTextColor, type PresetPersonaId, type UserProfile } from "../types"
+import {
+  createUniqueUserId,
+  findAccountByEmail,
+  hashLocalPassword,
+  pickAvatarColor,
+  verifyLocalPassword,
+  type StoredLocalAccount,
+} from "../lib/localAccounts"
 import { THEME_COLORS } from "../types/theme"
 import OnboardingQuiz from "./OnboardingQuiz"
 
+const PRESET_EMAILS = new Set(
+  Object.values(PRESET_PERSONAS).map((p) => p.email.toLowerCase()),
+)
+
 export default function LoginScreen() {
-  const { login, theme, toggleTheme } = useApp()
+  const { login, theme, toggleTheme, savedAccounts, deleteSavedAccount } = useApp()
   const [mode, setMode] = useState<"signin" | "signup">("signin")
   const [email, setEmail] = useState("eliora.browning@example.com")
-  const [password, setPassword] = useState("••••••••••••")
+  const [password, setPassword] = useState("")
   const [showPassword, setShowPassword] = useState(false)
   const [rememberMe, setRememberMe] = useState(true)
   const [name, setName] = useState("")
+  const [signupPassword, setSignupPassword] = useState("")
+  const [showSignupPassword, setShowSignupPassword] = useState(false)
+  const [includeStarterCloset, setIncludeStarterCloset] = useState(true)
   const [preferredStyle, setPreferredStyle] = useState("Polished & comfortable")
   const [highContrast, setHighContrast] = useState(false)
   const [lowDecision, setLowDecision] = useState(false)
   const [sensoryMode, setSensoryMode] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
+  const [authError, setAuthError] = useState<{
+    message: string
+    suggestMode?: "signin" | "signup"
+  } | null>(null)
+  const [authNotice, setAuthNotice] = useState("")
   const [forgotModalOpen, setForgotModalOpen] = useState(false)
   const [resetSent, setResetSent] = useState(false)
   const [resetEmail, setResetEmail] = useState("")
 
   const [quizOpen, setQuizOpen] = useState(false)
   const [quizPath, setQuizPath] = useState<"privacy" | "short" | "long" | "guest">("short")
+  const passwordInputRef = useRef<HTMLInputElement | null>(null)
 
   useEffect(() => {
     if (!forgotModalOpen) return
@@ -37,67 +58,111 @@ export default function LoginScreen() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [forgotModalOpen])
 
-  const handleSignIn = (e: React.FormEvent) => {
-    e.preventDefault()
-    setIsLoading(true)
-    setTimeout(() => {
-      const match = Object.values(PRESET_PERSONAS).find(
-        (p) => p.email.toLowerCase() === email.toLowerCase()
-      )
-      if (match) {
-        login(match)
-      } else {
-        const customUser: UserProfile = {
-          id: "eliora",
-          name: email.split("@")[0] || "Wardrobe User",
-          initials:
-            (email[0] || "U").toUpperCase() + (email[1] || "S").toUpperCase(),
-          email,
-          avatarBg: THEME_COLORS.pink,
-          roleTitle: "Custom Wardrobe Member",
-          preferredStyle: "Comfortable & Versatile",
-          typicalSizes: "Tops M · Bottoms 30",
-          homeClimate: "Mild (68°F)",
-          stylistNotes: "Custom preferences applied.",
-          accessibility: {
-            highContrastColors: highContrast,
-            sensorySensitive: sensoryMode,
-            lowDecisionMode: lowDecision,
-            voiceNarration: false,
-            largeText: false,
-            visionImpairment: false,
-          },
-        }
-        login(customUser)
-      }
-      setIsLoading(false)
-    }, 500)
+  const switchMode = (nextMode: "signin" | "signup") => {
+    setMode(nextMode)
+    setAuthError(null)
+    setAuthNotice("")
+    if (nextMode === "signup" && PRESET_EMAILS.has(email.trim().toLowerCase())) {
+      setEmail("")
+    }
   }
 
-  const handleSignUp = (e: React.FormEvent) => {
+  const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault()
+    setAuthError(null)
+    setAuthNotice("")
+    const trimmedEmail = email.trim()
+    if (!trimmedEmail) {
+      setAuthError({ message: "Please enter your email address." })
+      return
+    }
     setIsLoading(true)
-    setTimeout(() => {
-      const initials = name
-        ? name
-            .split(" ")
-            .map((p) => p[0])
-            .join("")
-            .toUpperCase()
-            .slice(0, 2)
-        : "NU"
+    try {
+      const presetMatch = Object.values(PRESET_PERSONAS).find(
+        (p) => p.email.toLowerCase() === trimmedEmail.toLowerCase(),
+      )
+      if (presetMatch) {
+        login(presetMatch)
+        return
+      }
+
+      const localMatch = findAccountByEmail(trimmedEmail)
+      if (!localMatch) {
+        setAuthError({
+          message: `No local account found for "${trimmedEmail}" on this browser.`,
+          suggestMode: "signup",
+        })
+        return
+      }
+
+      const passwordValid = await verifyLocalPassword(localMatch, password)
+      if (!passwordValid) {
+        setAuthError({
+          message: "Incorrect password for this local account.",
+        })
+        passwordInputRef.current?.focus()
+        return
+      }
+
+      login(localMatch.profile)
+    } finally {
+      setIsLoading(false)
+    }
+  }
+
+  const handleSignUp = async (e: React.FormEvent) => {
+    e.preventDefault()
+    setAuthError(null)
+    setAuthNotice("")
+    const trimmedName = name.trim()
+    const trimmedEmail = email.trim()
+    if (!trimmedName || !trimmedEmail) {
+      setAuthError({ message: "Please enter both your name and email address." })
+      return
+    }
+
+    const existingPreset = Object.values(PRESET_PERSONAS).find(
+      (p) => p.email.toLowerCase() === trimmedEmail.toLowerCase(),
+    )
+    const existingLocal = findAccountByEmail(trimmedEmail)
+    if (existingPreset || existingLocal) {
+      setAuthError({
+        message: `An account for "${trimmedEmail}" already exists on this browser.`,
+        suggestMode: "signin",
+      })
+      return
+    }
+
+    setIsLoading(true)
+    try {
+      const id = createUniqueUserId(trimmedName || trimmedEmail)
+      const initials =
+        trimmedName
+          .split(/\s+/)
+          .filter(Boolean)
+          .map((p) => p[0])
+          .join("")
+          .toUpperCase()
+          .slice(0, 2) || "NU"
+
+      const passwordHash =
+        signupPassword.length > 0
+          ? await hashLocalPassword(id, signupPassword)
+          : undefined
 
       const newUser: UserProfile = {
-        id: "eliora",
-        name: name || "New Fashionista",
-        initials: initials || "NF",
-        email: email || "user@tailor.app",
-        avatarBg: THEME_COLORS.darkTeal,
-        roleTitle: "New Member · Smart Closet",
+        id,
+        name: trimmedName,
+        initials,
+        email: trimmedEmail,
+        avatarBg: pickAvatarColor(id),
+        roleTitle: includeStarterCloset
+          ? "Local Member · Starter Closet"
+          : "Local Member · Custom Closet",
         preferredStyle,
         typicalSizes: "Tops M · Bottoms 8 · Shoes 8",
         homeClimate: "Mild & changeable",
-        stylistNotes: "Personal AI stylist is initializing your profile.",
+        stylistNotes: `Prefers ${preferredStyle.toLowerCase()} looks.`,
         accessibility: {
           highContrastColors: highContrast,
           sensorySensitive: sensoryMode,
@@ -107,19 +172,42 @@ export default function LoginScreen() {
           visionImpairment: false,
         },
       }
-      login(newUser)
+      login(newUser, {
+        includeStarterCloset,
+        passwordHash,
+        saveToRegistry: true,
+      })
+    } finally {
       setIsLoading(false)
-    }, 600)
+    }
   }
 
-  const handlePersonaSelect = (personaId: PersonaId) => {
+  const handlePersonaSelect = (personaId: PresetPersonaId) => {
     const p = PRESET_PERSONAS[personaId]
+    setAuthError(null)
+    setAuthNotice("")
     setEmail(p.email)
     setIsLoading(true)
     setTimeout(() => {
       login(p)
       setIsLoading(false)
-    }, 350)
+    }, 250)
+  }
+
+  const handleSavedAccountSelect = (acct: StoredLocalAccount) => {
+    setAuthError(null)
+    setAuthNotice("")
+    if (!acct.passwordHash) {
+      login(acct.profile)
+      return
+    }
+    setMode("signin")
+    setEmail(acct.profile.email)
+    setPassword("")
+    setAuthNotice(`Enter password for ${acct.profile.name} to sign in.`)
+    setTimeout(() => {
+      passwordInputRef.current?.focus()
+    }, 30)
   }
 
   return (
@@ -205,7 +293,7 @@ export default function LoginScreen() {
                   type="button"
                   role="tab"
                   aria-selected={mode === "signin"}
-                  onClick={() => setMode("signin")}
+                  onClick={() => switchMode("signin")}
                   className={`min-h-[38px] py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     mode === "signin"
                       ? "bg-card text-foreground shadow-sm border border-border"
@@ -218,7 +306,7 @@ export default function LoginScreen() {
                   type="button"
                   role="tab"
                   aria-selected={mode === "signup"}
-                  onClick={() => setMode("signup")}
+                  onClick={() => switchMode("signup")}
                   className={`min-h-[38px] py-1.5 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     mode === "signup"
                       ? "bg-card text-foreground shadow-sm border border-border"
@@ -239,31 +327,31 @@ export default function LoginScreen() {
                 <div className="flex flex-wrap gap-2">
                   {[
                     {
-                      id: "areeba" as PersonaId,
+                      id: "areeba" as PresetPersonaId,
                       label: "Areeba",
                       bg: THEME_COLORS.red,
                       initial: "A",
                     },
                     {
-                      id: "eliora" as PersonaId,
+                      id: "eliora" as PresetPersonaId,
                       label: "Eliora",
                       bg: THEME_COLORS.pink,
                       initial: "E",
                     },
                     {
-                      id: "ethan" as PersonaId,
+                      id: "ethan" as PresetPersonaId,
                       label: "Ethan",
                       bg: THEME_COLORS.darkTeal,
                       initial: "E",
                     },
                     {
-                      id: "jordan" as PersonaId,
+                      id: "jordan" as PresetPersonaId,
                       label: "Jordan",
                       bg: THEME_COLORS.green,
                       initial: "J",
                     },
                     {
-                      id: "josephine" as PersonaId,
+                      id: "josephine" as PresetPersonaId,
                       label: "Josephine",
                       bg: THEME_COLORS.gold,
                       initial: "J",
@@ -297,11 +385,104 @@ export default function LoginScreen() {
                     </button>
                   ))}
                 </div>
+
+                {savedAccounts.length > 0 && (
+                  <div className="pt-2 border-t border-turquoise/20 space-y-1.5">
+                    <span className="text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground block">
+                      Saved on this browser
+                    </span>
+                    <div className="flex flex-wrap gap-2">
+                      {savedAccounts.map((acct) => (
+                        <div
+                          key={acct.profile.id}
+                          className="flex items-center rounded-xl border-2 border-border bg-card overflow-hidden flex-1 min-w-[140px]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSavedAccountSelect(acct)}
+                            className="flex items-center gap-2 px-2.5 py-2 min-h-[40px] text-left flex-1 min-w-0 hover:bg-muted/60 transition-colors cursor-pointer"
+                            title={
+                              acct.passwordHash
+                                ? `Sign in as ${acct.profile.name} (password required)`
+                                : `Sign in as ${acct.profile.name}`
+                            }
+                          >
+                            <div
+                              aria-hidden="true"
+                              className="w-6 h-6 rounded-full flex items-center justify-center text-[11px] font-black shrink-0 border border-black/15"
+                              style={{
+                                background: acct.profile.avatarBg,
+                                color: getContrastTextColor(acct.profile.avatarBg),
+                              }}
+                            >
+                              {acct.profile.initials}
+                            </div>
+                            <span className="text-xs font-extrabold text-foreground truncate leading-tight flex-1">
+                              {acct.profile.name}
+                            </span>
+                            {acct.passwordHash && (
+                              <Lock
+                                aria-label="Password protected"
+                                className="w-3 h-3 text-muted-foreground shrink-0"
+                              />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => deleteSavedAccount(acct.profile.id)}
+                            aria-label={`Remove saved account ${acct.profile.name}`}
+                            title={`Remove ${acct.profile.name} from this browser`}
+                            className="px-2 min-h-[40px] flex items-center justify-center text-muted-foreground hover:text-red hover:bg-red/10 transition-colors cursor-pointer border-l border-border"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
+
+              {authNotice && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="rounded-xl px-3 py-2 text-xs font-semibold border border-turquoise/40 bg-turquoise/10 text-foreground"
+                >
+                  {authNotice}
+                </div>
+              )}
+
+              {authError && (
+                <div
+                  role="alert"
+                  className="rounded-xl px-3 py-2.5 text-xs border border-red/40 bg-red/10 text-foreground space-y-1.5"
+                >
+                  <p className="font-bold text-red">{authError.message}</p>
+                  {authError.suggestMode === "signup" && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode("signup")}
+                      className="text-xs font-extrabold text-turquoise hover:underline cursor-pointer"
+                    >
+                      Create an account with this email →
+                    </button>
+                  )}
+                  {authError.suggestMode === "signin" && (
+                    <button
+                      type="button"
+                      onClick={() => switchMode("signin")}
+                      className="text-xs font-extrabold text-pink hover:underline cursor-pointer"
+                    >
+                      Switch to Sign In →
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* Form Area */}
               {mode === "signin" ? (
-                <form onSubmit={handleSignIn} className="space-y-3.5">
+                <form onSubmit={(e) => void handleSignIn(e)} className="space-y-3.5">
                   <div>
                     <label
                       htmlFor="login-email"
@@ -314,7 +495,10 @@ export default function LoginScreen() {
                       type="email"
                       required
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        setEmail(e.target.value)
+                        if (authError) setAuthError(null)
+                      }}
                       placeholder="name@example.com"
                       className="w-full min-h-[44px] rounded-xl px-3.5 py-2.5 text-sm font-medium outline-none transition-colors border-2 focus:border-pink"
                       style={{
@@ -343,12 +527,15 @@ export default function LoginScreen() {
                     </div>
                     <div className="relative">
                       <input
+                        ref={passwordInputRef}
                         id="login-password"
                         type={showPassword ? "text" : "password"}
-                        required
                         value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        placeholder="Enter password"
+                        onChange={(e) => {
+                          setPassword(e.target.value)
+                          if (authError) setAuthError(null)
+                        }}
+                        placeholder="Enter password (if set)"
                         className="w-full min-h-[44px] rounded-xl pl-3.5 pr-11 py-2.5 text-sm font-medium outline-none transition-colors border-2 focus:border-pink"
                         style={{
                           background: "var(--muted)",
@@ -396,7 +583,12 @@ export default function LoginScreen() {
                   </button>
                 </form>
               ) : (
-                <form onSubmit={handleSignUp} className="space-y-3">
+                <form onSubmit={(e) => void handleSignUp(e)} className="space-y-3">
+                  <div className="rounded-xl px-3 py-2 text-[11px] leading-snug border border-turquoise/30 bg-turquoise/8 text-foreground">
+                    <strong className="font-bold text-turquoise">Saved locally in this browser:</strong>{" "}
+                    Your profile, closet, and optional password stay on this device and won&apos;t transfer across browsers.
+                  </div>
+
                   <div>
                     <label
                       htmlFor="signup-name"
@@ -409,8 +601,11 @@ export default function LoginScreen() {
                       type="text"
                       required
                       value={name}
-                      onChange={(e) => setName(e.target.value)}
-                      placeholder="e.g. Jordan"
+                      onChange={(e) => {
+                        setName(e.target.value)
+                        if (authError) setAuthError(null)
+                      }}
+                      placeholder="e.g. Maya"
                       className="w-full min-h-[44px] rounded-xl px-3.5 py-2 text-sm outline-none border-2 focus:border-turquoise"
                       style={{
                         background: "var(--muted)",
@@ -432,7 +627,10 @@ export default function LoginScreen() {
                       type="email"
                       required
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        setEmail(e.target.value)
+                        if (authError) setAuthError(null)
+                      }}
                       placeholder="you@example.com"
                       className="w-full min-h-[44px] rounded-xl px-3.5 py-2 text-sm outline-none border-2 focus:border-turquoise"
                       style={{
@@ -441,6 +639,39 @@ export default function LoginScreen() {
                         borderColor: "var(--border)",
                       }}
                     />
+                  </div>
+
+                  <div>
+                    <label
+                      htmlFor="signup-password"
+                      className="text-[11px] font-bold uppercase tracking-wider block mb-1 text-muted-foreground"
+                    >
+                      Password <span className="normal-case font-medium">(optional)</span>
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="signup-password"
+                        type={showSignupPassword ? "text" : "password"}
+                        value={signupPassword}
+                        onChange={(e) => setSignupPassword(e.target.value)}
+                        placeholder="Leave blank for 1-click local sign in"
+                        className="w-full min-h-[44px] rounded-xl pl-3.5 pr-11 py-2 text-sm outline-none border-2 focus:border-turquoise"
+                        style={{
+                          background: "var(--muted)",
+                          color: "var(--foreground)",
+                          borderColor: "var(--border)",
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignupPassword(!showSignupPassword)}
+                        aria-pressed={showSignupPassword}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-sm text-foreground hover:bg-card cursor-pointer"
+                        aria-label={showSignupPassword ? "Hide password" : "Show password"}
+                      >
+                        <span aria-hidden="true">{showSignupPassword ? "👁" : "👁‍🗨"}</span>
+                      </button>
+                    </div>
                   </div>
 
                   <div>
@@ -468,6 +699,21 @@ export default function LoginScreen() {
                       <option>Sporty &amp; casual</option>
                     </select>
                   </div>
+
+                  <label className="flex items-start gap-2.5 cursor-pointer text-xs text-foreground pt-0.5">
+                    <input
+                      type="checkbox"
+                      checked={includeStarterCloset}
+                      onChange={(e) => setIncludeStarterCloset(e.target.checked)}
+                      className="w-4 h-4 mt-0.5 rounded accent-turquoise shrink-0"
+                    />
+                    <span>
+                      <span className="font-semibold">Include starter closet items</span>
+                      <span className="block text-[11px] text-muted-foreground">
+                        Start with sample pieces matching your style, or uncheck for an empty closet.
+                      </span>
+                    </span>
+                  </label>
 
                   {/* Accessibility Onboarding Preferences */}
                   <div className="space-y-1.5 pt-1 border-t border-border">
@@ -658,17 +904,32 @@ export default function LoginScreen() {
           onCancel={() => setQuizOpen(false)}
           onComplete={(result) => {
             setQuizOpen(false)
-            const baseUser = { ...PRESET_PERSONAS.eliora }
-            if (result) {
-              baseUser.quizProfile = result
-              baseUser.accessibility.highContrastColors =
-                result.derived.ui.high_contrast_ui || result.derived.ui.color_names
-              baseUser.accessibility.sensorySensitive = result.derived.filters.soft_fabric
-              baseUser.preferredStyle = result.derived.stylist.context
+            const guestUser: UserProfile = {
+              id: "guest",
+              name: "Guest Explorer",
+              initials: "GE",
+              email: "guest@local.tailor",
+              avatarBg: THEME_COLORS.darkTeal,
+              roleTitle: "Guest Session · Local",
+              preferredStyle: result?.derived.stylist.context
                 ? `${result.derived.stylist.context} · ${result.derived.color?.palette || "Custom"}`
-                : baseUser.preferredStyle
+                : "Comfortable & Versatile",
+              typicalSizes: "Tops M · Bottoms 8 · Shoes 8",
+              homeClimate: "Mild & changeable",
+              stylistNotes: "Temporary guest session on this browser.",
+              accessibility: {
+                highContrastColors: Boolean(
+                  result?.derived.ui.high_contrast_ui || result?.derived.ui.color_names,
+                ),
+                sensorySensitive: Boolean(result?.derived.filters.soft_fabric),
+                lowDecisionMode: false,
+                voiceNarration: false,
+                largeText: false,
+                visionImpairment: false,
+              },
+              ...(result ? { quizProfile: result } : {}),
             }
-            login(baseUser)
+            login(guestUser, { isGuest: true })
           }}
         />
       )}

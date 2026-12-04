@@ -247,6 +247,11 @@ export default function HomeTab() {
   };
 
   useEffect(() => {
+    if (wardrobe.length === 0) {
+      setLoading(false);
+      setTodayOutfitError("");
+      return;
+    }
     if (!liveWeatherReady) {
       setLoading(true);
       return;
@@ -275,7 +280,7 @@ export default function HomeTab() {
     return () => {
       active = false;
     };
-  }, [todayOutfit, user.id, localDay, selectedDirection, liveWeatherReady]);
+  }, [todayOutfit, user.id, localDay, selectedDirection, liveWeatherReady, wardrobe.length]);
 
   const handleApprove = () => {
     logOutfitWorn({
@@ -754,7 +759,28 @@ export default function HomeTab() {
           </div>
         )}
 
-        {!loading && todayOutfitError && (
+        {!loading && wardrobe.length === 0 && (
+          <div className="lumina-card rounded-[20px] overflow-hidden">
+            <div aria-hidden="true" className="h-[2.5px] lumina-strip" />
+            <div className="p-5 text-center space-y-3">
+              <p className="font-editorial text-lg font-bold text-foreground">
+                Your closet is empty
+              </p>
+              <p className="text-xs text-muted-foreground leading-relaxed max-w-xs mx-auto">
+                Add a few tops, bottoms, or shoes in your Closet so tAIlor can build daily outfits tailored to you.
+              </p>
+              <button
+                type="button"
+                onClick={() => setRequestedTab("wardrobe")}
+                className="min-h-[42px] px-4 py-2 rounded-xl text-xs font-black bg-turquoise text-[#0D0F18] hover:brightness-105 transition-all cursor-pointer"
+              >
+                Add Clothes in Closet →
+              </button>
+            </div>
+          </div>
+        )}
+
+        {!loading && wardrobe.length > 0 && todayOutfitError && (
           <AIErrorBanner
             title="Could not load today's outfit"
             message={todayOutfitError}
@@ -769,7 +795,7 @@ export default function HomeTab() {
         )}
 
         {/* Editorial Lumina Outfit Card with Flat-Lay Lookbook Strip & Swipe Cycling */}
-        {!loading && todayOutfit && currentOutfit && (
+        {!loading && wardrobe.length > 0 && todayOutfit && currentOutfit && (
           <div
             key={selectedDirection}
             onTouchStart={handleCardTouchStart}

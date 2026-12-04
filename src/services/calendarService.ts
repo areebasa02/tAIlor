@@ -1,6 +1,7 @@
 import { getApiBaseUrl, getApiUrl } from "../lib/aiHost"
 import { parseIcsCalendar } from "../lib/icsParser"
-import type { CalendarEvent, PersonaId } from "../types"
+import type { CalendarEvent, PersonaId, PresetPersonaId } from "../types"
+import { isPresetPersonaId } from "../data/personaData"
 
 export type CalendarEventsSource = "env" | "url" | "upload" | "mock"
 
@@ -79,7 +80,7 @@ type DemoEventTemplate = {
   description: string
 }
 
-const PERSONA_DEMO_TEMPLATES: Record<PersonaId, DemoEventTemplate[]> = {
+const PERSONA_DEMO_TEMPLATES: Record<PresetPersonaId, DemoEventTemplate[]> = {
   eliora: [
     {
       dayOffset: 0,
@@ -276,7 +277,9 @@ export function getPersonaDemoEvents(
   personaId: PersonaId,
   now = new Date(),
 ): CalendarEvent[] {
-  const templates = PERSONA_DEMO_TEMPLATES[personaId] || PERSONA_DEMO_TEMPLATES.eliora
+  const templates = isPresetPersonaId(personaId)
+    ? PERSONA_DEMO_TEMPLATES[personaId]
+    : PERSONA_DEMO_TEMPLATES.jordan
   const y = now.getFullYear()
   const m = now.getMonth()
   const d = now.getDate()
